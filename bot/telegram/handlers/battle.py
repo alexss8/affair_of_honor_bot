@@ -5,11 +5,13 @@ from aiogram.types import CallbackQuery, Message
 from bot.domain.engine import DuelEngine
 from bot.domain.models import ChoiceResult, DuelSession, Player
 from bot.services.duel_service import DuelService
+from bot.storage.base import BaseRepository
 from bot.telegram.callbacks import MoveCb, SurrenderCb
 from bot.telegram.duel_cards import announce_outcome, refresh_card, show_final_notice
 from bot.telegram.rate_limiter import RateLimiter
 from bot.telegram.safe_api import safe_answer_callback, safe_reply
 from bot.telegram.ui import texts
+from bot.telegram.user_names import resolve_display_name
 
 router = Router(name="battle")
 
@@ -27,11 +29,12 @@ _CHOICE_REPLIES: dict[ChoiceResult, tuple[str, bool]] = {
 
 
 @router.message(Command("cancel"))
-async def cmd_cancel(message: Message, bot: Bot, engine: DuelEngine):
+async def cmd_cancel(message: Message, bot: Bot, engine: DuelEngine, repo: BaseRepository):
     session = engine.cancel_user_duel(message.chat.id, message.from_user.id)
     if not session:
         return await safe_reply(message, "У тебя сейчас нет активных дуэлей.")
-    await show_final_notice(bot, session, texts.render_cancelled(session, texts.user_nick(message.from_user)))
+    display_name = await resolve_display_name(bot, repo, message.chat.id, message.from_user)
+    await show_final_notice(bot, session, texts.render_cancelled(session, display_name))
     await safe_reply(message, "🚫 Твоя дуэль с соперником успешно отменена. Вы оба снова свободны!")
 
 

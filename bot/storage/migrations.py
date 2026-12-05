@@ -94,12 +94,19 @@ def _v4_tournaments(conn: sqlite3.Connection) -> None:
     )
 
 
-# Индекс + 1 = номер версии схемы.
+def _v5_user_tags(conn: sqlite3.Connection) -> None:
+    """Кэш tag/custom_title пользователей для отображения с тегом (этап 9.2)."""
+    conn.execute("ALTER TABLE chat_users ADD COLUMN custom_title TEXT")
+    conn.execute("ALTER TABLE chat_users ADD COLUMN tag_checked_at REAL")
+
+
+# Индекс + 1 = номер версия схемы.
 MIGRATIONS: tuple[Callable[[sqlite3.Connection], None], ...] = (
     _v1_base_schema,
     _v2_suspended_duels,
     _v3_unescape_names,
     _v4_tournaments,
+    _v5_user_tags,
 )
 SCHEMA_VERSION = len(MIGRATIONS)
 

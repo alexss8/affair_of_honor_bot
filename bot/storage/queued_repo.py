@@ -48,8 +48,14 @@ class QueuedRepository:
     def save_users_batch(self, users: list[tuple[int, int, str | None, str]]) -> None:
         self.repo.save_users_batch(users)
 
-    def get_user_by_username(self, chat_id: int, username: str) -> tuple[int, str] | None:
+    def get_user_by_username(self, chat_id: int, username: str) -> tuple[int, str, str] | None:
         return self.repo.get_user_by_username(chat_id, username)
+
+    def get_user_tag(self, chat_id: int, user_id: int) -> tuple[str | None, float | None] | None:
+        return self.repo.get_user_tag(chat_id, user_id)
+
+    def save_user_tag(self, chat_id: int, user_id: int, custom_title: str | None, checked_at: float) -> None:
+        self.repo.save_user_tag(chat_id, user_id, custom_title, checked_at)
 
     def record_duel(self, chat_id: int, winner: Player, loser: Player) -> int:
         return self.repo.record_duel(chat_id, winner, loser)

@@ -71,17 +71,41 @@ class SQLiteRepository:
                 rows,
             )
 
-    def get_user_by_username(self, chat_id: int, username: str) -> tuple[int, str] | None:
+    def get_user_by_username(self, chat_id: int, username: str) -> tuple[int, str, str] | None:
+        """Ищет участника по @username в кэше чата. Возвращает (user_id, username без @, first_name)."""
         clean_username = username.lstrip("@").lower()
         cur = self._get_conn().cursor()
         cur.execute(
-            "SELECT user_id, username FROM chat_users WHERE chat_id = ? AND username = ?", (chat_id, clean_username)
+            "SELECT user_id, username, first_name FROM chat_users WHERE chat_id = ? AND username = ?",
+            (chat_id, clean_username),
         )
         row = cur.fetchone()
         if row:
-            user_id, uname = row
-            return user_id, f"@{uname}"
+            user_id, uname, first_name = row
+            return user_id, uname, first_name or ""
         return None
+
+    def get_user_tag(self, chat_id: int, user_id: int) -> tuple[str | None, float | None] | None:
+        """Возвращает (custom_title, tag_checked_at) из кэша тегов пользователя."""
+        cur = self._get_conn().cursor()
+        cur.execute(
+            "SELECT custom_title, tag_checked_at FROM chat_users WHERE chat_id = ? AND user_id = ?",
+            (chat_id, user_id),
+        )
+        row = cur.fetchone()
+        if row:
+            custom_title, tag_checked_at = row
+            return custom_title, tag_checked_at
+        return None
+
+    def save_user_tag(self, chat_id: int, user_id: int, custom_title: str | None, checked_at: float) -> None:
+        """Сохраняет тег пользователя в кэш."""
+        conn = self._get_conn()
+        with conn:
+            conn.execute(
+                "UPDATE chat_users SET custom_title = ?, tag_checked_at = ? WHERE chat_id = ? AND user_id = ?",
+                (_text(custom_title), checked_at, chat_id, user_id),
+            )
 
     def record_duel(self, chat_id: int, winner: Player, loser: Player) -> int:
         conn = self._get_conn()

@@ -39,6 +39,27 @@ def test_new_database_gets_latest_schema(tmp_path):
     assert {"stats", "duels_history", "chat_users", "suspended_duels", "suspended_invites"} <= _tables(db)
 
 
+def test_v5_user_tags_migration(tmp_path):
+    """Миграция v5 добавляет колонки custom_title и tag_checked_at в chat_users."""
+    db = tmp_path / "v4.db"
+    conn = sqlite3.connect(db)
+    for migration in migrations.MIGRATIONS[:4]:
+        migration(conn)
+    conn.execute("PRAGMA user_version = 4")
+    conn.execute("INSERT INTO chat_users VALUES (-1001, 10, '@alice', 'Alice')")
+    conn.commit()
+    conn.close()
+
+    repo = SQLiteRepository(str(db))
+    assert repo.init() == 5
+
+    # Check that the new columns exist and can be queried
+    with sqlite3.connect(db) as conn:
+        cursor = conn.execute("SELECT custom_title, tag_checked_at FROM chat_users WHERE user_id = 10")
+        row = cursor.fetchone()
+        assert row == (None, None)
+
+
 def test_legacy_database_is_upgraded_without_data_loss(tmp_path):
     db = tmp_path / "legacy.db"
     with sqlite3.connect(db) as conn:

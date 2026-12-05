@@ -13,6 +13,7 @@ from bot.telegram.callbacks import ConfirmAction, TopResetCb
 from bot.telegram.permissions import is_chat_admin
 from bot.telegram.safe_api import safe_answer, safe_answer_callback, safe_edit_text, safe_reply
 from bot.telegram.ui import keyboards, texts
+from bot.telegram.user_names import resolve_display_name
 
 router = Router(name="admin")
 
@@ -56,8 +57,9 @@ async def on_top_reset(
         return
     removed = repo.reset_top(chat_id)
     logger.info("Топ чата обнулён админом %s, убрано игроков: %s", cb.from_user.id, removed)
+    display_name = await resolve_display_name(bot, repo, cb.message.chat.id, cb.from_user)
     await safe_answer_callback(cb)
-    await safe_edit_text(cb.message, texts.render_top_reset_done(texts.user_nick(cb.from_user)))
+    await safe_edit_text(cb.message, texts.render_top_reset_done(display_name))
 
 
 @router.message(Command("status"), F.chat.type == "private")

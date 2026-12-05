@@ -20,6 +20,7 @@ from bot.config import Config
 from bot.domain.engine import DuelEngine
 from bot.domain.models import MoveKind, Zone
 from bot.services.duel_service import DuelService
+from bot.storage.base import BaseRepository
 from bot.telegram.callbacks import DebugAction, DebugCb, MoveCb
 from bot.telegram.duel_timer import open_battle
 from bot.telegram.handlers.battle import SLOW_HINT_SEC
@@ -27,6 +28,7 @@ from bot.telegram.middlewares import Handler, log_context_middleware
 from bot.telegram.rate_limiter import RateLimiter
 from bot.telegram.safe_api import safe_answer, safe_answer_callback
 from bot.telegram.ui import keyboards, texts
+from bot.telegram.user_names import resolve_display_name
 
 # Настоящие Telegram ID положительны — с живым игроком бот-соперник не совпадёт.
 # У каждого соперника свой ID: статистика считается по ID, общий склеил бы их в топе в одну строку.
@@ -78,7 +80,12 @@ async def cmd_debug(message: Message):
 
 @router.callback_query(DebugCb.filter(F.action.in_(set(_OPPONENTS))))
 async def handle_bot_duel(
-    cb: CallbackQuery, callback_data: DebugCb, engine: DuelEngine, service: DuelService, config: Config
+    cb: CallbackQuery,
+    callback_data: DebugCb,
+    engine: DuelEngine,
+    service: DuelService,
+    config: Config,
+    repo: BaseRepository,
 ):
     chat_id = cb.message.chat.id
     if engine.is_user_busy(chat_id, cb.from_user.id):
@@ -88,8 +95,14 @@ async def handle_bot_duel(
     if card is None:
         return
     opponent_id, opponent_name = _OPPONENTS[callback_data.action]
+    display_name = await resolve_display_name(cb.bot, repo, chat_id, cb.from_user)
     session = engine.start_duel(
-        chat_id, card.message_id, cb.from_user.id, texts.user_nick(cb.from_user), opponent_id, opponent_name
+        chat_id,
+        card.message_id,
+        cb.from_user.id,
+        display_name,
+        opponent_id,
+        opponent_name,
     )
     await open_battle(card, session, engine, service, config.duel_timeout_sec)
 
