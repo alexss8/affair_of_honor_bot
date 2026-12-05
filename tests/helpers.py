@@ -77,7 +77,7 @@ def build_dispatcher(
     dp["config"] = config
     dp["repo"] = repo
     dp["engine"] = engine
-    dp["service"] = DuelService(repo=repo, logger=logger, top_limit=config.top_limit)
+    dp["service"] = DuelService(repo=repo, logger=logger)
     dp["logger"] = logger
     dp["alerts"] = AlertThrottle()
     dp["error_notices"] = AlertThrottle(cooldown_sec=ERROR_NOTICE_COOLDOWN_SEC)

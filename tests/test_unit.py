@@ -14,6 +14,7 @@ import bot.__main__ as bot_main
 from bot.config import Config
 from bot.domain.engine import DuelEngine
 from bot.domain.models import ChoiceResult, DuelInvite, DuelPhase, MoveKind, OutcomeKind, Player, PlayerStats, Zone
+from bot.domain.phrases import KNOCKOUT_PHRASES
 from bot.services.duel_service import DuelService
 from bot.storage.queued_repo import QueuedRepository
 from bot.storage.sqlite_repo import SQLiteRepository
@@ -38,7 +39,7 @@ def engine():
 
 @pytest.fixture
 def service(repo):
-    return DuelService(repo=repo, logger=LOGGER, top_limit=10)
+    return DuelService(repo=repo, logger=LOGGER)
 
 
 @pytest.fixture
@@ -355,7 +356,7 @@ def test_knockout_and_service_records_result(engine, service, repo, session):
 
     finished = service.finish(outcome)
     assert finished.duel_id == 1
-    assert [(s.nickname, s.wins, s.losses) for s in finished.top] == [("Alice", 1, 0), ("Bob", 0, 1)]
+    assert [(s.nickname, s.wins, s.losses) for s in repo.get_top(1, 10)] == [("Alice", 1, 0), ("Bob", 0, 1)]
 
 
 def test_surrender_needs_confirmation(engine, session):
@@ -470,25 +471,68 @@ def test_render_battle_status_icons_and_persistent_log(engine, session):
 
 def test_render_outcome_for_every_kind(engine, service):
     s1 = engine.start_duel(1, 1, 10, "Alice", 20, "Bob")
-    text = texts.render_outcome(service.finish(engine.surrender(s1, s1.p2)), 10)
+    text = texts.render_outcome(service.finish(engine.surrender(s1, s1.p2)))
     assert "🏳️ <b>ДУЭЛЬ #1 ОКОНЧЕНА!</b>" in text and "Bob выбросил белый флаг" in text
 
     s2 = engine.start_duel(1, 2, 10, "Alice", 20, "Bob")
     s2.p2.hp = 1
-    text = texts.render_outcome(service.finish(engine.resolve_timeout(s2)), 10)
+    text = texts.render_outcome(service.finish(engine.resolve_timeout(s2)))
     assert "⏰ <b>ДУЭЛЬ #2 ОКОНЧЕНА!</b>" in text and "оказался сильнее Bob" in text
 
     s3 = engine.start_duel(1, 3, 10, "Alice", 20, "Bob")
-    text = texts.render_outcome(service.finish(engine.resolve_timeout(s3)), 10)
-    assert "ВНИЧЬЮ" in text and "по 5 ❤️" in text
+    text = texts.render_outcome(service.finish(engine.resolve_timeout(s3)))
+    assert "ВНИЧЬЮ" in text and "Время дуэли вышло!" in text
 
     s4 = engine.start_duel(1, 4, 10, "Alice", 20, "Bob")
     outcome = None
     while outcome is None:
         outcome = play_round(engine, s4, Zone.TOP, Zone.BOT)
-    text = texts.render_outcome(service.finish(outcome), 10)
+    text = texts.render_outcome(service.finish(outcome))
     assert "🏆 <b>ДУЭЛЬ #3 ОКОНЧЕНА!</b>" in text and s4.last_log in text
     assert "Победитель: <b>Alice</b>" in text
+
+
+def test_outcome_has_no_top_and_shows_lives(engine, service):
+    texts_by_kind: dict[OutcomeKind, tuple[str, str]] = {}
+
+    surrender = engine.start_duel(1, 1, 10, "Alice", 20, "Bob")
+    texts_by_kind[OutcomeKind.SURRENDER] = (
+        texts.render_outcome(service.finish(engine.surrender(surrender, surrender.p2))),
+        "Alice ❤️5 · Bob ❤️5",
+    )
+
+    timeout = engine.start_duel(1, 2, 10, "Alice", 20, "Bob")
+    timeout.p2.hp = 1
+    texts_by_kind[OutcomeKind.TIMEOUT] = (
+        texts.render_outcome(service.finish(engine.resolve_timeout(timeout))),
+        "Alice ❤️5 · Bob ❤️1",
+    )
+
+    draw = engine.start_duel(1, 3, 10, "Alice", 20, "Bob")
+    texts_by_kind[OutcomeKind.DRAW] = (
+        texts.render_outcome(service.finish(engine.resolve_timeout(draw))),
+        "Alice ❤️5 · Bob ❤️5",
+    )
+
+    knockout = engine.start_duel(1, 4, 10, "Alice", 20, "Bob")
+    outcome = None
+    while outcome is None:
+        outcome = play_round(engine, knockout, Zone.TOP, Zone.BOT)
+    texts_by_kind[OutcomeKind.KNOCKOUT] = (texts.render_outcome(service.finish(outcome)), "Alice ❤️1 · Bob ❤️0")
+
+    for kind, (text, lives_line) in texts_by_kind.items():
+        assert lives_line in text, kind
+        assert "ТОП-" not in text and "пор." not in text, kind  # топ в итоге больше не показываем
+
+
+def test_knockout_phrase_comes_from_own_pool(engine):
+    session = engine.start_duel(1, 1, 10, "Alice", 20, "Bob")
+    session.p2.hp = 1
+    outcome = play_round(engine, session, Zone.TOP, Zone.BOT)
+
+    assert outcome is not None and outcome.kind is OutcomeKind.KNOCKOUT
+    expected = [t.format(winner="Alice", loser="Bob") for t in KNOCKOUT_PHRASES]
+    assert session.last_log in expected
 
 
 EVIL = "<i>x</i> & y"
@@ -500,7 +544,7 @@ def _assert_shown_literally(text: str) -> None:
     assert EVIL not in text
 
 
-def test_cards_escape_raw_names(engine, service):
+def test_cards_escape_raw_names(engine, service, repo):
     invite = DuelInvite(1, 50, 10, EVIL, 20, "Bob", expires_at=100.0)
     for text in (
         texts.render_invite(EVIL, "Bob"),
@@ -521,11 +565,11 @@ def test_cards_escape_raw_names(engine, service):
         _assert_shown_literally(text)
 
     surrender = engine.start_duel(1, 2, 10, "Alice", 20, EVIL)
-    _assert_shown_literally(texts.render_outcome(service.finish(engine.surrender(surrender, surrender.p2)), 10))
+    _assert_shown_literally(texts.render_outcome(service.finish(engine.surrender(surrender, surrender.p2))))
 
     timeout = engine.start_duel(1, 3, 10, "Alice", 20, EVIL)
     timeout.p1.hp = 1
-    _assert_shown_literally(texts.render_outcome(service.finish(engine.resolve_timeout(timeout)), 10))
+    _assert_shown_literally(texts.render_outcome(service.finish(engine.resolve_timeout(timeout))))
 
     knockout = engine.start_duel(1, 4, 10, EVIL, 20, "Bob")
     outcome = None
@@ -533,9 +577,10 @@ def test_cards_escape_raw_names(engine, service):
         outcome = play_round(engine, knockout, Zone.TOP, Zone.BOT)
     assert EVIL in knockout.last_log
     finished = service.finish(outcome)
-    assert EVIL in [s.nickname for s in finished.top]
-    _assert_shown_literally(texts.render_outcome(finished, 10))
-    _assert_shown_literally(texts.render_top(finished.top))
+    top = repo.get_top(1, 10)
+    assert EVIL in [s.nickname for s in top]
+    _assert_shown_literally(texts.render_outcome(finished))
+    _assert_shown_literally(texts.render_top(top))
 
 
 def test_button_shows_raw_name(engine):
@@ -635,8 +680,8 @@ def test_cards_and_top_truncate_long_names(engine, service):
         texts.render_cancelled(session, LONG_NAME),
         texts.render_interrupted(session),
         texts.render_chat_busy(session),
-        texts.render_outcome(service.finish(engine.surrender(surrender, surrender.p2)), 10),
-        texts.render_outcome(service.finish(engine.resolve_timeout(timeout)), 10),
+        texts.render_outcome(service.finish(engine.surrender(surrender, surrender.p2))),
+        texts.render_outcome(service.finish(engine.resolve_timeout(timeout))),
     ]
     for text in texts_to_check:
         assert html.escape(LONG_SHORT) in text

@@ -133,10 +133,10 @@
 - [x] 9.2 Кэш tag: миграция v5 — колонка `custom_title` в `chat_users`; заполнение через `getChatMember` (в лимитер не входит), фолбэк на кэш/имя при отсутствии тега; без новых переменных конфига
 - [x] 9.3 Источник имени в бою: `Player.name` и `stats.nickname` пишутся с учётом tag → карточка и топ показывают tag
 - [x] 9.4 Одна дуэль на чат: при активном бое новый `/duel`, «Принять» и debug-start отклоняются фразой «⚔️ Сейчас сражаются A и B — подожди, договорись с ребятами». Проверка в `DuelEngine` синхронно (без `await`); чат освобождается при завершении боя
-- [ ] 9.5 Итог без встроенного топа: `render_victory`/`render_draw` больше не вызывают `render_top`; при необходимости пересмотреть `FinishedDuel.top` (`duel_service.finish`)
-- [ ] 9.6 Жизни в итоге: во всех исходах (нокаут/сдача/таймаут/ничья) строка «имя ❤️N · имя ❤️N» на момент окончания
-- [ ] 9.7 Фразы окончания (только нокаут): новый пул в `bot/domain/phrases.py` вместо `session.last_log`; фраза выбирается в момент завершения (`engine`/`service`), а не в тексте
-- [ ] 9.8 Тесты: цепочка имён (tag / без tag / без username), одна дуэль на чат (два `/duel`, двойное «Принять», debug-start), миграция v5, итог без топа и с жизнями, фраза из нового пула (не `last_log`); обновить `test_render_outcome_for_every_kind`, `test_cards_and_top_truncate_long_names`, `test_service_writes_both_tops_during_tournament`, `test_outcome_card_unchanged_without_tournament`
+- [x] 9.5 Итог без встроенного топа: `render_victory`/`render_draw` больше не вызывают `render_top`; при необходимости пересмотреть `FinishedDuel.top` (`duel_service.finish`)
+- [x] 9.6 Жизни в итоге: во всех исходах (нокаут/сдача/таймаут/ничья) строка «имя ❤️N · имя ❤️N» на момент окончания
+- [x] 9.7 Фразы окончания (только нокаут): новый пул в `bot/domain/phrases.py` вместо `session.last_log`; фраза выбирается в момент завершения (`engine`/`service`), а не в тексте
+- [x] 9.8 Тесты: цепочка имён (tag / без tag / без username), одна дуэль на чат (два `/duel`, двойное «Принять», debug-start), миграция v5, итог без топа и с жизнями, фраза из нового пула (не `last_log`); обновить `test_render_outcome_for_every_kind`, `test_cards_and_top_truncate_long_names`, `test_service_writes_both_tops_during_tournament`, `test_outcome_card_unchanged_without_tournament`
 - [ ] 9.9 (обсудить отдельно) Не копить ходы: не принимать выбор второго игрока и не перерисовывать UI, пока не выберут все; искусственная пауза 3–5 с «на обдумывание» после выбора; нажатая кнопка становится заглушкой. Детали UX — отдельной сессией
 
 ## Чек-лист деплоя на сервер (после всех этапов)

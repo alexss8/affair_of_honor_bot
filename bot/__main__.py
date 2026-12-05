@@ -54,7 +54,7 @@ async def main(config: Config) -> None:
     repo.start_worker()
 
     engine = DuelEngine(logger=logger, default_hp=config.default_hp, invite_ttl_sec=config.invite_ttl_sec)
-    service = DuelService(repo=repo, logger=logger, top_limit=config.top_limit)
+    service = DuelService(repo=repo, logger=logger)
 
     limiter = RateLimiter()
     bot = create_bot(config.bot_token, limiter, trace=config.debug_tools)

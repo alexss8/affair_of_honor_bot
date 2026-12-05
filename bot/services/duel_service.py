@@ -1,9 +1,9 @@
-"""Единое место завершения дуэли: запись результата в БД, лог и свежий топ для итоговой карточки."""
+"""Единое место завершения дуэли: запись результата в БД и лог."""
 
 import logging
 from dataclasses import dataclass
 
-from bot.domain.models import DuelOutcome, PlayerStats, RatingChange
+from bot.domain.models import DuelOutcome, RatingChange
 from bot.storage.base import BaseRepository
 
 
@@ -11,15 +11,13 @@ from bot.storage.base import BaseRepository
 class FinishedDuel:
     outcome: DuelOutcome
     duel_id: int | None  # None для ничьей — в рейтинг не пишется
-    top: list[PlayerStats]
     rating_change: RatingChange | None = None  # None — в чате нет открытого турнира или ничья
 
 
 class DuelService:
-    def __init__(self, repo: BaseRepository, logger: logging.Logger, top_limit: int):
+    def __init__(self, repo: BaseRepository, logger: logging.Logger):
         self.repo = repo
         self.logger = logger
-        self.top_limit = top_limit
 
     def finish(self, outcome: DuelOutcome) -> FinishedDuel:
         session = outcome.session
@@ -52,5 +50,4 @@ class DuelService:
                 )
         else:
             self.logger.info("Дуэль в чате %s (msg %s) завершилась ничьей.", session.chat_id, session.message_id)
-        top = self.repo.get_top(session.chat_id, self.top_limit)
-        return FinishedDuel(outcome=outcome, duel_id=duel_id, top=top, rating_change=rating_change)
+        return FinishedDuel(outcome=outcome, duel_id=duel_id, rating_change=rating_change)

@@ -57,7 +57,7 @@ async def announce_outcome(message: Message, outcome: DuelOutcome, service: Duel
     """Записывает итог боя и показывает итоговую карточку."""
     finished = service.finish(outcome)
     async with outcome.session.card_lock:
-        await safe_edit_text(message, texts.render_outcome(finished, service.top_limit))
+        await safe_edit_text(message, texts.render_outcome(finished))
 
 
 async def show_final_notice(bot: Bot, session: DuelSession, text: str) -> None:

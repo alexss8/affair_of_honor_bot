@@ -420,7 +420,35 @@ BLOCK_PHRASES = {
 }
 
 
+# Фразы окончания боя нокаутом (свой пул, не раунд): выбираются в момент завершения боя.
+# Победитель — {winner}, поверженный — {loser}; глаголы в настоящем времени без родовых окончаний.
+KNOCKOUT_PHRASES = [
+    "{winner} наносит последний удар — {loser} падает.",
+    "{loser} опускается на колено: {winner} побеждает!",
+    "Финальный выпад! {winner} сбивает {loser} с ног.",
+    "{winner} загоняет {loser} в угол и ставит точку.",
+    "Свист клинка — {loser} на земле, {winner} поднимает оружие!",
+    "{winner} выбивает оружие из рук {loser}: бой окончен.",
+    "{loser} отступает и падает — {winner} держит поле.",
+    "Точный удар {winner} завершает поединок: {loser} не поднимается.",
+    "{winner} ловит {loser} на ошибке и завершает бой.",
+    "Последний рывок {winner} — {loser} валится с ног.",
+    "{winner} сметает {loser} с ног и объявляет победу.",
+    "{loser} опускает щит, и {winner} завершает дуэль.",
+    "Бой окончен: {winner} держит поле, {loser} на земле.",
+    "{winner} пробивает последнюю защиту — {loser} касается земли.",
+    "{loser} замирает на месте, {winner} наносит решающий удар.",
+    "{winner} разоружает {loser} и поднимает клинок вверх.",
+]
+
+
 def get_round_phrase(direction: str, is_blocked: bool, att_name: str, dfn_name: str) -> str:
     pool = BLOCK_PHRASES[direction] if is_blocked else HIT_PHRASES[direction]
     template = random.choice(pool)
     return template.format(att=att_name, dfn=dfn_name)
+
+
+def get_knockout_phrase(winner_name: str, loser_name: str) -> str:
+    """Фраза окончания боя нокаутом из своего пула (не фраза раунда)."""
+    template = random.choice(KNOCKOUT_PHRASES)
+    return template.format(winner=winner_name, loser=loser_name)

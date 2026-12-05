@@ -19,7 +19,7 @@ from bot.domain.models import (
     Player,
     Zone,
 )
-from bot.domain.phrases import get_round_phrase
+from bot.domain.phrases import get_knockout_phrase, get_round_phrase
 
 START_LOG = "Бой начался! Выбирайте действия."
 
@@ -248,6 +248,7 @@ class DuelEngine:
         session.last_log = get_round_phrase(att.choice, is_blocked, att.name, dfn.name)
 
         if dfn.hp <= 0:
+            session.last_log = get_knockout_phrase(att.name, dfn.name)
             self._finish(session)
             return DuelOutcome(OutcomeKind.KNOCKOUT, session, winner=att, loser=dfn)
 

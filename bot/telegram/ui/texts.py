@@ -131,22 +131,27 @@ def render_top(stats: list[PlayerStats], limit: int = 10) -> str:
     return "\n".join(lines)
 
 
+def render_lives(session: DuelSession) -> str:
+    """Строка жизней обоих бойцов на момент окончания боя: «имя ❤️N · имя ❤️N»."""
+    p1, p2 = session.p1, session.p2
+    return f"{_name(p1.name)} ❤️{p1.hp} · {_name(p2.name)} ❤️{p2.hp}"
+
+
 def render_victory(
     duel_id: int,
+    session: DuelSession,
     winner: Player,
     reason: str,
-    stats: list[PlayerStats],
-    limit: int = 10,
     icon: str = "🏆",
     rating_line: str = "",
 ) -> str:
     return (
         f"{icon} <b>ДУЭЛЬ #{duel_id} ОКОНЧЕНА!</b>\n\n"
         f"<i>{_h(reason)}</i>\n\n"
+        f"{render_lives(session)}\n\n"
         f"Победитель: <b>{_name(winner.name)}</b> (+1 в рейтинг)\n"
-        f"{rating_line}\n"
-        f"{render_top(stats, limit)}"
-    )
+        f"{rating_line}"
+    ).rstrip()
 
 
 def render_rating_change(change: RatingChange, winner: Player, loser: Player) -> str:
@@ -157,35 +162,32 @@ def render_rating_change(change: RatingChange, winner: Player, loser: Player) ->
     )
 
 
-def render_draw(reason: str, stats: list[PlayerStats], limit: int = 10, icon: str = "🤝") -> str:
+def render_draw(session: DuelSession, reason: str, icon: str = "🤝") -> str:
     return (
         f"{icon} <b>ДУЭЛЬ ОКОНЧЕНА ВНИЧЬЮ!</b>\n\n"
         f"<i>{_h(reason)}</i>\n\n"
-        f"Рейтинг игроков не изменился.\n\n"
-        f"{render_top(stats, limit)}"
+        f"{render_lives(session)}\n\n"
+        "Рейтинг игроков не изменился."
     )
 
 
-def render_outcome(finished: FinishedDuel, limit: int) -> str:
-    """Итоговая карточка для любого исхода боя."""
+def render_outcome(finished: FinishedDuel) -> str:
+    """Итоговая карточка для любого исхода боя (без топа — его смотрят через /top)."""
     outcome = finished.outcome
     winner, loser = outcome.winner, outcome.loser
     if outcome.kind is OutcomeKind.DRAW:
-        reason = f"⏰ Время дуэли вышло! У обоих бойцов осталось по {outcome.session.p1.hp} ❤️."
-        return render_draw(reason, finished.top, limit, icon="⏰")
+        reason = "⏰ Время дуэли вышло!"
+        return render_draw(outcome.session, reason, icon="⏰")
     if outcome.kind is OutcomeKind.SURRENDER:
         reason, icon = f"{short_name(loser.name)} выбросил белый флаг и сдался!", "🏳️"
     elif outcome.kind is OutcomeKind.TIMEOUT:
-        reason = (
-            f"⏰ Время дуэли вышло! {short_name(winner.name)} ({winner.hp} ❤️) "
-            f"оказался сильнее {short_name(loser.name)} ({loser.hp} ❤️)."
-        )
+        reason = f"⏰ Время дуэли вышло! {short_name(winner.name)} оказался сильнее {short_name(loser.name)}."
         icon = "⏰"
     else:
         reason, icon = outcome.session.last_log, "🏆"
     change = finished.rating_change
     rating_line = render_rating_change(change, winner, loser) if change else ""
-    return render_victory(finished.duel_id, winner, reason, finished.top, limit, icon=icon, rating_line=rating_line)
+    return render_victory(finished.duel_id, outcome.session, winner, reason, icon=icon, rating_line=rating_line)
 
 
 DEBUG_MENU = (

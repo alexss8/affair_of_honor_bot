@@ -191,30 +191,33 @@ def _surrender_outcome(chat_id: int = CHAT_ID) -> DuelOutcome:
 
 
 def test_service_writes_both_tops_during_tournament(repo):
-    service = DuelService(repo, logging.getLogger("tournament"), top_limit=10)
+    service = DuelService(repo, logging.getLogger("tournament"))
     repo.start_tournament(CHAT_ID, "Осень")
 
     finished = service.finish(_surrender_outcome())
 
-    assert [(s.nickname, s.wins) for s in finished.top] == [("@alice", 1), ("@bob", 0)]
+    assert [(s.nickname, s.wins) for s in repo.get_top(CHAT_ID, 10)] == [("@alice", 1), ("@bob", 0)]
     assert finished.rating_change.delta == 16
-    text = texts.render_outcome(finished, 10)
+    text = texts.render_outcome(finished)
     assert "🏟 Турнир «Осень»: @alice <b>1516</b> (+16) · @bob <b>1484</b> (−16)" in text
 
 
 def test_outcome_card_unchanged_without_tournament(repo):
-    service = DuelService(repo, logging.getLogger("tournament"), top_limit=10)
+    service = DuelService(repo, logging.getLogger("tournament"))
 
     finished = service.finish(_surrender_outcome())
 
     assert finished.rating_change is None
-    text = texts.render_outcome(finished, 10)
+    text = texts.render_outcome(finished)
+    session = finished.outcome.session
     assert "Турнир" not in text
-    assert "(+1 в рейтинг)\n\n🏆" in text
+    assert "Победитель: <b>@alice</b> (+1 в рейтинг)" in text
+    assert f"@alice ❤️{session.p1.hp} · @bob ❤️{session.p2.hp}" in text  # жизни на момент окончания
+    assert "ТОП-" not in text  # встроенный топ убран, топ смотрят через /top
 
 
 def test_draw_does_not_touch_tournament(repo):
-    service = DuelService(repo, logging.getLogger("tournament"), top_limit=10)
+    service = DuelService(repo, logging.getLogger("tournament"))
     t = repo.start_tournament(CHAT_ID, "Осень")
     session = _surrender_outcome().session
 

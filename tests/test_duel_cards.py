@@ -36,7 +36,7 @@ def session(engine):
 def service(tmp_path):
     repo = SQLiteRepository(str(tmp_path / "duels.db"))
     repo.init()
-    yield DuelService(repo=repo, logger=logger, top_limit=10)
+    yield DuelService(repo=repo, logger=logger)
     repo.close()
 
 
