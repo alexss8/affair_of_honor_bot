@@ -1,0 +1,22 @@
+# Handlers, timers, and monitoring
+
+## `bot/telegram/handlers/` modules
+One module per topic: `common` (help/top/greeting), `invite` (invite and response), `battle` (moves, surrender, `/cancel`), `admin` (`/status`, `/resettop`), `tournament` (`/tstart`, `/tend`, `/ttop`; a duel in an open tournament is recorded by `duel_service`, admin rights — `bot/telegram/permissions.py`), `errors`, `lifecycle` (on shutdown saves active duels and invites to the DB and pauses the cards; on startup restores them; if the snapshot was not saved, marks the cards as interrupted), `fallback` (stale buttons, wired in last). The root `router` in `handlers/__init__.py` wires the middleware and all routers; `include_handlers(dp, config)` attaches the handlers to the dispatcher — both in `bot/__main__.py` and in `tests/helpers.py`.
+
+## Debug stand (`debug`, `TEST_STAND.md`)
+- The `debug` router (`/debug`: a duel with a bot opponent, a duel with an "evil" name, a 429 simulation) is wired only when `DEBUG_TOOLS=1` and strictly before the root router: otherwise `battle` and `fallback` would intercept the presses. Access is `ADMIN_ID` only (a router-level filter).
+- The bot opponent chooses its move before the player and passes the press on via `SkipHandler`; the duel runs through the regular `handle_move`. Do not duplicate duel logic in `debug.py`.
+- Each bot opponent has its own negative ID (`BOT_OPPONENT_ID = -1`, `EVIL_OPPONENT_ID = -2`): stats are counted by ID, and a shared one would merge them into a single top row.
+- The `debug` router's outer middleware writes a log line on every incoming press and message (the action and the `user.id`, in Russian in the code), including someone else's — it shows exactly what the player pressed.
+- The "429" button answers the press before hitting the limiter; if the chat is already throttled (`estimate_wait` at or above `SLOW_HINT_SEC`), it does not impose a new pause.
+- Battle start (card + timer) is the shared `open_battle` in `duel_timer.py`, used by both "Accept" and the stand.
+
+## Invites and supergroups with topics (Forums/Topics)
+- In `_resolve_target` (`bot/telegram/handlers/invite.py`), replies to the system topic-creation messages (`forum_topic_created`) are ignored.
+- Invites are supported via `Reply`, `@username` (from the `chat_users` cache), and `text_mention`, revoking an invite by the initiator (`revoke_`), and the `/cancel` command.
+- A player has at most one open invite per chat: `engine.reserve_invite` reserves the invite synchronously before sending the card (two simultaneous `/duel` produce one card), `create_invite` removes the reservation, and `release_invite_reservation` removes it on a failed send.
+
+## Monitoring (`/status`)
+- The hidden `/status` command works strictly in private messages for `ADMIN_ID`.
+- Critical errors from `global_error_handler` are duplicated to the admin in DMs: the same error (type + file:line, without the text) — no more often than once per 10 minutes (`ALERT_COOLDOWN_SEC`), and the next alert reports the number of suppressed repeats; every error is written to the log. The `AlertThrottle` instance is passed via `dp["alerts"]`.
+- The player learns about a failure: on an unexpected error `global_error_handler` answers a button press with the `ERROR_NOTICE` window, and a failed command (text starting with `/`) with the same text in the chat, no more often than once per 5 minutes per chat (`ERROR_NOTICE_COOLDOWN_SEC`, a second `AlertThrottle` in `dp["error_notices"]`); on network failures, `Forbidden`, and 429 it stays silent; the exception text is never shown to players.
