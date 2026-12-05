@@ -176,7 +176,7 @@ def test_v3_database_is_upgraded_to_tournaments(tmp_path):
     conn.close()
 
     repo = SQLiteRepository(str(db))
-    assert repo.init() == 4
+    assert repo.init() == 5
     assert [(s.nickname, s.wins) for s in repo.get_top(-1001)] == [("@alice", 7)]
     assert repo.start_tournament(-1001, "Первый") is not None
     repo.close()
@@ -289,7 +289,7 @@ async def test_admin_starts_tournament_once(env):
 
     assert repo.get_active_tournament(CHAT_ID).title == "Осенний кубок"
     assert [m.text for m in sent_messages(bot)] == [
-        texts.render_tournament_started("Осенний кубок", "@alice"),
+        texts.render_tournament_started("Осенний кубок", "Alice"),
         texts.render_tournament_already_open("Осенний кубок"),
     ]
 

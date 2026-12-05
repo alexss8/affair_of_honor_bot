@@ -16,9 +16,17 @@ from bot.services.duel_service import FinishedDuel
 FALLBACK_NICK = "Дуэлянт"
 
 
-def user_nick(user) -> str:
-    """Отображаемый ник игрока (@username или имя) — сырой: экранируется только при вставке в HTML."""
-    return f"@{user.username}" if user.username else (user.first_name or FALLBACK_NICK)
+def display_name(first_name: str | None, custom_title: str | None = None) -> str:
+    """Отображаемое имя игрока: тег (custom_title) → first_name → «Дуэлянт» (сырое).
+
+    Тег есть только у админов/владельца группы (9.2). Сырое имя экранируется лишь при вставке в HTML.
+    """
+    return custom_title or first_name or FALLBACK_NICK
+
+
+def mention_name(username: str | None, first_name: str | None) -> str:
+    """Имя для карточки вызова: @username → first_name (кликабельное упоминание только там; сырое)."""
+    return f"@{username}" if username else (first_name or FALLBACK_NICK)
 
 
 NAME_MAX = 24  # длиннее имя в подписях карточек и кнопках не показываем (= потолок псевдонима, 7.3)

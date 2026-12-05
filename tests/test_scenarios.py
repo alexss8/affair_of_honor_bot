@@ -105,8 +105,33 @@ async def test_duel_command_registers_invite(bot_env):
 
     invite = engine.get_invite(CHAT_ID, 777)
     assert invite is not None
-    assert (invite.challenger_id, invite.challenger_name) == (10, "@alice")
-    assert (invite.target_id, invite.target_name) == (20, "@bob")
+    assert (invite.challenger_id, invite.challenger_name) == (10, "Alice")
+    assert (invite.target_id, invite.target_name) == (20, "Bob")
+
+
+async def test_invite_card_mentions_but_battle_uses_display_names(bot_env):
+    """В карточке вызова — @упоминания, а в имени для боя/топа — отображаемое имя без «@» (9.1)."""
+    dp, bot, engine, repo = bot_env
+    sent = Message(message_id=777, date=datetime.datetime.now(), chat=Chat(id=CHAT_ID, type="supergroup"), text="x")
+    entities = [MessageEntity(type="bot_command", offset=0, length=5)]
+    reply_to = Message(
+        message_id=1, date=datetime.datetime.now(), chat=Chat(id=CHAT_ID, type="supergroup"), from_user=BOB, text="hi"
+    )
+
+    with patch.object(Message, "answer", new=AsyncMock(return_value=sent)) as mock_answer:
+        await dp.feed_update(bot, make_msg_update(1, ALICE, "/duel", entities=entities, reply_to=reply_to))
+
+    invite_card = mock_answer.call_args.args[0]
+    assert "@alice" in invite_card and "@bob" in invite_card
+    invite = engine.get_invite(CHAT_ID, 777)
+    assert (invite.challenger_name, invite.target_name) == ("Alice", "Bob")
+
+    with patch.object(Message, "edit_text", new=AsyncMock()) as mock_edit:
+        await dp.feed_update(bot, make_callback_update(2, BOB, ACCEPT, msg_id=777))
+        session = engine.get_session(CHAT_ID, 777)
+        assert (session.p1.name, session.p2.name) == ("Alice", "Bob")
+        battle_card = mock_edit.call_args.kwargs["text"]
+        assert "Alice" in battle_card and "@alice" not in battle_card
 
 
 async def test_names_are_stored_raw_and_escaped_in_cards(bot_env):
@@ -132,7 +157,7 @@ async def test_names_are_stored_raw_and_escaped_in_cards(bot_env):
         await dp.feed_update(bot, make_callback_update(3, BOB, SURRENDER, msg_id=777))
         await dp.feed_update(bot, make_callback_update(4, BOB, SURRENDER, msg_id=777))
 
-    assert [s.nickname for s in repo.get_top(CHAT_ID)] == ["Tom & <Jerry>", "@bob"]
+    assert [s.nickname for s in repo.get_top(CHAT_ID)] == ["Tom & <Jerry>", "Bob"]
 
 
 async def test_challenge_by_username_and_text_mention(bot_env):
@@ -140,7 +165,7 @@ async def test_challenge_by_username_and_text_mention(bot_env):
     hidden_user = ALICE.model_copy(update={"id": 30, "first_name": "Скрытный Гном", "username": None})
 
     await dp.feed_update(bot, make_msg_update(1, BOB, "Всем привет в таверне!"))
-    assert repo.get_user_by_username(CHAT_ID, "@bob") == (20, "@bob")
+    assert repo.get_user_by_username(CHAT_ID, "@bob") == (20, "bob", "Bob")
 
     bot.reset_mock()
     entities_mention = [

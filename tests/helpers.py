@@ -1,4 +1,4 @@
-"""Общие хелперы тестов: сборка Dispatcher, апдейты и callback_data, подменённые часы лимитера."""
+"""Shared test helpers: building the Dispatcher, updates and callback_data, a substituted limiter clock."""
 
 import asyncio
 import datetime
@@ -43,9 +43,9 @@ DEFEND_BOT = move(MoveKind.DEFEND, Zone.BOT)
 
 
 class FakeClock:
-    """Часы и sleep для лимитера: sleep мгновенно сдвигает время вперёд.
+    """Clock and sleep for the limiter: sleep instantly advances time forward.
 
-    Лимитер считает паузу от текущего времени перед каждым sleep, поэтому одновременные паузы не складываются.
+    The limiter measures a pause from the current time before every sleep, so simultaneous pauses do not add up.
     """
 
     def __init__(self) -> None:
@@ -62,16 +62,16 @@ class FakeClock:
 
 
 def max_in_window(times: list[float], period: float) -> int:
-    """Наибольшее число отправок в любом полуоткрытом окне [t, t + period)."""
+    """The largest number of sends in any half-open window [t, t + period)."""
     return max(sum(1 for u in times if t <= u < t + period) for t in times)
 
 
 def build_dispatcher(
     config: Config, repo, engine: DuelEngine, logger: logging.Logger, limiter: RateLimiter | None = None
 ) -> Dispatcher:
-    """Dispatcher с теми же зависимостями, что и в bot/__main__.py.
+    """Dispatcher with the same dependencies as in bot/__main__.py.
 
-    После теста обязательно сбросить router._parent_router = None (см. .claude/rules/tests.md).
+    After the test, always reset router._parent_router = None (see tests/AGENTS.md).
     """
     dp = Dispatcher()
     dp["config"] = config
@@ -122,7 +122,7 @@ def make_msg_update(
     chat_id: int = CHAT_ID,
     private: bool = False,
 ) -> Update:
-    """Сообщение в тестовой группе; private=True — в личке пользователя с ботом (chat_id = user.id)."""
+    """A message in the test group; private=True — in the user's DM with the bot (chat_id = user.id)."""
     chat = Chat(id=user.id, type="private") if private else Chat(id=chat_id, type="supergroup", title="Test Group")
     msg = Message(
         message_id=100 + update_id,
@@ -137,10 +137,10 @@ def make_msg_update(
 
 
 def callback_answers(bot) -> list[AnswerCallbackQuery]:
-    """Ответы на нажатия кнопок, отправленные подменённым ботом (AsyncMock(spec=Bot))."""
+    """Callback answers sent by the substituted bot (AsyncMock(spec=Bot))."""
     return [c.args[0] for c in bot.call_args_list if c.args and isinstance(c.args[0], AnswerCallbackQuery)]
 
 
 def sent_messages(bot) -> list[SendMessage]:
-    """Сообщения, отправленные подменённым ботом через bot(SendMessage(...))."""
+    """Messages sent by the substituted bot via bot(SendMessage(...))."""
     return [c.args[0] for c in bot.call_args_list if c.args and isinstance(c.args[0], SendMessage)]

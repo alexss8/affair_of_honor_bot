@@ -59,12 +59,12 @@ def play_round(engine, session, attack: Zone, defend: Zone):
 def test_user_cache_and_lookup(repo):
     repo.save_user(chat_id=-1001, user_id=42, username="Legolas_Greenleaf", first_name="Леголас")
 
-    assert repo.get_user_by_username(-1001, "@legolas_greenleaf") == (42, "@legolas_greenleaf")
-    assert repo.get_user_by_username(-1001, "LEGOLAS_GREENLEAF") == (42, "@legolas_greenleaf")
+    assert repo.get_user_by_username(-1001, "@legolas_greenleaf") == (42, "legolas_greenleaf", "Леголас")
+    assert repo.get_user_by_username(-1001, "LEGOLAS_GREENLEAF") == (42, "legolas_greenleaf", "Леголас")
     assert repo.get_user_by_username(-1001, "@unknown") is None
 
     repo.save_user(chat_id=-1001, user_id=42, username="NewNick", first_name="Леголас")
-    assert repo.get_user_by_username(-1001, "@newnick") == (42, "@newnick")
+    assert repo.get_user_by_username(-1001, "@newnick") == (42, "newnick", "Леголас")
     assert repo.get_user_by_username(-1001, "@legolas_greenleaf") is None
 
 
@@ -535,6 +535,34 @@ def test_top_declines_wins(wins, expected):
 def test_short_name(name, expected):
     assert texts.short_name(name) == expected
     assert len(texts.short_name(name)) <= texts.NAME_MAX
+
+
+@pytest.mark.parametrize(
+    ("first_name", "custom_title", "expected"),
+    [
+        ("Alice", "Сэр Ланселот", "Сэр Ланселот"),  # tag wins over first_name
+        ("Alice", None, "Alice"),  # no tag → first_name
+        ("Alice", "", "Alice"),  # empty tag counts as absent
+        (None, None, texts.FALLBACK_NICK),  # no name at all → «Дуэлянт»
+        (None, "Сэр Ланселот", "Сэр Ланселот"),
+        ("", None, texts.FALLBACK_NICK),
+    ],
+)
+def test_display_name_chain(first_name, custom_title, expected):
+    assert texts.display_name(first_name, custom_title) == expected
+
+
+@pytest.mark.parametrize(
+    ("username", "first_name", "expected"),
+    [
+        ("alice", "Alice", "@alice"),  # @username wins in the invite
+        (None, "Alice", "Alice"),  # no username → first_name
+        (None, None, texts.FALLBACK_NICK),
+        ("alice", None, "@alice"),
+    ],
+)
+def test_mention_name_chain(username, first_name, expected):
+    assert texts.mention_name(username, first_name) == expected
 
 
 def test_battle_card_hearts_first_and_names_truncated(engine):

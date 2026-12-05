@@ -114,7 +114,7 @@ async def test_group_admin_resets_top_after_confirm(env):
 
     assert repo.get_top(CHAT_ID) == []
     assert len(repo.get_top(OTHER_CHAT)) == 2
-    assert mock_edit.call_args.kwargs["text"] == texts.render_top_reset_done("@alice")
+    assert mock_edit.call_args.kwargs["text"] == texts.render_top_reset_done("Alice")
     assert mock_edit.call_args.kwargs["reply_markup"] is None
 
 

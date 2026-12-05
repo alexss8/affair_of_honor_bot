@@ -18,22 +18,36 @@ from bot.telegram.ui import keyboards, texts
 router = Router(name="invite")
 
 
-def _resolve_target(message: Message, repo: BaseRepository) -> tuple[int, str, bool] | None:
-    """Определяет соперника по Reply, text_mention или @username. Возвращает (id, ник, is_bot)."""
+def _resolve_target(message: Message, repo: BaseRepository) -> tuple[int, str, str, bool] | None:
+    """Определяет соперника по Reply, text_mention или @username.
+
+    Возвращает (id, отображаемое имя, имя для вызова, is_bot): в карточке вызова — упоминание,
+    в бой/топ попадёт отображаемое имя (без «@»).
+    """
     if message.reply_to_message and message.reply_to_message.from_user:
         if not message.reply_to_message.forum_topic_created:
             target = message.reply_to_message.from_user
-            return target.id, texts.user_nick(target), target.is_bot
+            return (
+                target.id,
+                texts.display_name(target.first_name),
+                texts.mention_name(target.username, target.first_name),
+                target.is_bot,
+            )
     if message.entities:
         for ent in message.entities:
             if ent.type == "text_mention" and ent.user:
-                return ent.user.id, texts.user_nick(ent.user), ent.user.is_bot
+                return (
+                    ent.user.id,
+                    texts.display_name(ent.user.first_name),
+                    texts.mention_name(ent.user.username, ent.user.first_name),
+                    ent.user.is_bot,
+                )
             if ent.type == "mention" and message.text:
                 mention_text = message.text[ent.offset : ent.offset + ent.length]
                 found = repo.get_user_by_username(message.chat.id, mention_text)
                 if found:
-                    user_id, display_nick = found
-                    return user_id, display_nick, False
+                    user_id, username, first_name = found
+                    return user_id, texts.display_name(first_name), texts.mention_name(username, first_name), False
     return None
 
 
@@ -49,8 +63,9 @@ async def cmd_duel(message: Message, engine: DuelEngine, repo: BaseRepository):
             "чтобы я его запомнил).</i>",
         )
     p1 = message.from_user
-    p1_name = texts.user_nick(p1)
-    p2_id, p2_name, p2_is_bot = target_data
+    p1_display = texts.display_name(p1.first_name)
+    p1_mention = texts.mention_name(p1.username, p1.first_name)
+    p2_id, p2_display, p2_mention, p2_is_bot = target_data
     cid = message.chat.id
     if p1.id == p2_id or p2_is_bot:
         return await safe_reply(message, "Нельзя вызвать самого себя или бота.")
@@ -60,14 +75,15 @@ async def cmd_duel(message: Message, engine: DuelEngine, repo: BaseRepository):
         return await safe_reply(message, "У тебя уже есть открытый вызов — дождись ответа или отзови его.")
     sent = None
     try:
+        # В карточке вызова — упоминания (@username), в бой и топ попадёт отображаемое имя без «@».
         sent = await safe_answer(
-            message, texts.render_invite(p1_name, p2_name), reply_markup=keyboards.invite_keyboard()
+            message, texts.render_invite(p1_mention, p2_mention), reply_markup=keyboards.invite_keyboard()
         )
     finally:
         if sent is None:  # карточку отправить не удалось — бронь не должна блокировать следующий /duel
             engine.release_invite_reservation(cid, p1.id)
     if sent is not None:
-        invite = engine.create_invite(cid, sent.message_id, p1.id, p1_name, p2_id, p2_name)
+        invite = engine.create_invite(cid, sent.message_id, p1.id, p1_display, p2_id, p2_display)
         start_invite_timer(invite, sent, engine)
 
 
