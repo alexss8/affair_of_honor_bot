@@ -66,10 +66,12 @@ async def on_startup(
     now = time.time()
     live = [i for i in invites if not i.is_expired(now)]
     expired = [i for i in invites if i.is_expired(now)]
-    engine.restore(sessions, live)
+    restored, dropped = engine.restore(sessions, live)
     await asyncio.gather(
-        *(_resume_duel(bot, s, engine, service, config.duel_timeout_sec) for s in sessions),
+        *(_resume_duel(bot, s, engine, service, config.duel_timeout_sec) for s in restored),
         *(_resume_invite(bot, i, engine) for i in live),
+        # Лишние бои в чате (снимок старой версии) не возобновляем: их карточки помечаем прерванными.
+        *(safe_edit_text(card_message(bot, s.chat_id, s.message_id), texts.render_interrupted(s)) for s in dropped),
         *(safe_edit_text(card_message(bot, i.chat_id, i.message_id), texts.INVITE_EXPIRED) for i in expired),
     )
 

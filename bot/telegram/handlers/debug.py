@@ -26,7 +26,7 @@ from bot.telegram.duel_timer import open_battle
 from bot.telegram.handlers.battle import SLOW_HINT_SEC
 from bot.telegram.middlewares import Handler, log_context_middleware
 from bot.telegram.rate_limiter import RateLimiter
-from bot.telegram.safe_api import safe_answer, safe_answer_callback
+from bot.telegram.safe_api import safe_answer, safe_answer_callback, safe_edit_text
 from bot.telegram.ui import keyboards, texts
 from bot.telegram.user_names import resolve_display_name
 
@@ -88,14 +88,19 @@ async def handle_bot_duel(
     repo: BaseRepository,
 ):
     chat_id = cb.message.chat.id
-    if engine.is_user_busy(chat_id, cb.from_user.id):
-        return await safe_answer_callback(cb, texts.DEBUG_BUSY, show_alert=True)
+    busy = engine.get_chat_session(chat_id)
+    if busy is not None:
+        return await safe_answer_callback(cb, texts.render_chat_busy_alert(busy), show_alert=True)
     await safe_answer_callback(cb)
     card = await safe_answer(cb.message, texts.DEBUG_CARD_PLACEHOLDER)
     if card is None:
         return
     opponent_id, opponent_name = _OPPONENTS[callback_data.action]
     display_name = await resolve_display_name(cb.bot, repo, chat_id, cb.from_user)
+    # За время await чат мог занять другой бой: проверяем синхронно прямо перед стартом.
+    busy = engine.get_chat_session(chat_id)
+    if busy is not None:
+        return await safe_edit_text(card, texts.render_chat_busy(busy))
     session = engine.start_duel(
         chat_id,
         card.message_id,

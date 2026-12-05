@@ -54,6 +54,19 @@ def render_invite(p1_name: str, p2_name: str) -> str:
 
 
 INVITE_EXPIRED = "⌛ Вызов на дуэль истёк — соперник не ответил вовремя."
+CHAT_BUSY_TAIL = " — подожди, договорись с ребятами."
+
+
+def render_chat_busy(session: DuelSession) -> str:
+    """Отказ начать бой: в чате уже идёт бой (HTML-сообщение)."""
+    return f"⚔️ Сейчас сражаются <b>{_name(session.p1.name)}</b> и <b>{_name(session.p2.name)}</b>{CHAT_BUSY_TAIL}"
+
+
+def render_chat_busy_alert(session: DuelSession) -> str:
+    """То же для всплывающего окна кнопки: простой текст без HTML, имена обрезаны."""
+    return f"⚔️ Сейчас сражаются {short_name(session.p1.name)} и {short_name(session.p2.name)}{CHAT_BUSY_TAIL}"
+
+
 _PAUSE_NOTE = "\n\n⏸ <i>Бот перезапускается — {what} продолжится сразу после запуска, время на паузе.</i>"
 
 
@@ -181,7 +194,6 @@ DEBUG_MENU = (
     "😈 <b>Дуэль со злым именем</b> — то же, у соперника имя с HTML, эмодзи и длиной под 60 символов.\n"
     "🐌 <b>Имитировать 429</b> — лимитер получает ответ 429: чат на паузе, лимит групп откатывается."
 )
-DEBUG_BUSY = "Ты уже в бою — заверши его или /cancel."
 DEBUG_CARD_PLACEHOLDER = "⚔️ Готовим бой…"
 
 

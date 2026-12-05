@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aiogram import Bot
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import ChatMemberAdministrator, ChatMemberMember, ChatMemberOwner, ChatMemberRestricted, User
 
 from bot.storage.sqlite_repo import SQLiteRepository
@@ -227,3 +228,32 @@ async def test_resolve_display_name_saves_fresh_tag_to_cache(repo, bot):
 
     # И что он был использован
     assert display_name == "Новый тег"
+
+
+@pytest.mark.asyncio
+async def test_resolve_display_name_keeps_cached_tag_when_get_chat_member_fails(repo, bot):
+    """При ошибке getChatMember старый тег остаётся и в имени, и в кэше (время проверки не обновляется)."""
+    chat_id, user_id = 1, 10
+    user = User(id=user_id, is_bot=False, first_name="Alice")
+    repo.save_user(chat_id, user_id, "alice", "Alice")
+    old_time = 1000.0
+    repo.save_user_tag(chat_id, user_id, "Старый тег", old_time)
+    bot.get_chat_member = AsyncMock(side_effect=TelegramBadRequest(method=AsyncMock(), message="Bad Request"))
+
+    display_name = await resolve_display_name(bot, repo, chat_id, user, now=old_time + USER_TAG_TTL_SEC + 1)
+
+    assert display_name == "Старый тег"
+    assert repo.get_user_tag(chat_id, user_id) == ("Старый тег", old_time)
+
+
+@pytest.mark.asyncio
+async def test_resolve_display_name_uses_first_name_when_get_chat_member_fails_without_cache(repo, bot):
+    chat_id, user_id = 1, 10
+    user = User(id=user_id, is_bot=False, first_name="Alice")
+    repo.save_user(chat_id, user_id, "alice", "Alice")
+    bot.get_chat_member = AsyncMock(side_effect=TelegramBadRequest(method=AsyncMock(), message="Bad Request"))
+
+    display_name = await resolve_display_name(bot, repo, chat_id, user, now=5000.0)
+
+    assert display_name == "Alice"
+    assert repo.get_user_tag(chat_id, user_id) == (None, None)

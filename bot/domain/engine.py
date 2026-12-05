@@ -92,14 +92,14 @@ class DuelEngine:
     def accept_invite(self, invite: DuelInvite) -> DuelSession | None:
         """Принимает приглашение и начинает бой в том же сообщении.
 
+        В чате идёт только один бой: если в нём уже сражаются, приглашение не принимается.
+
         Returns:
-            Сессию или None, если приглашение уже закрыто или один из игроков занят.
+            Сессию или None, если приглашение уже закрыто или в чате идёт другой бой.
         """
         if self.get_invite(invite.chat_id, invite.message_id) is not invite:
             return None
-        if self.is_user_busy(invite.chat_id, invite.challenger_id) or self.is_user_busy(
-            invite.chat_id, invite.target_id
-        ):
+        if self.get_chat_session(invite.chat_id) is not None:
             return None
         self.close_invite(invite)
         return self.start_duel(
@@ -115,6 +115,10 @@ class DuelEngine:
 
     def is_user_busy(self, chat_id: int, user_id: int) -> bool:
         return any(s.chat_id == chat_id and s.get_player(user_id) is not None for s in self.sessions.values())
+
+    def get_chat_session(self, chat_id: int) -> DuelSession | None:
+        """Активный бой в чате, если он есть: в чате идёт не больше одного боя."""
+        return next((s for s in self.sessions.values() if s.chat_id == chat_id), None)
 
     def get_session(self, chat_id: int, msg_id: int) -> DuelSession | None:
         return self.sessions.get((chat_id, msg_id))
@@ -166,20 +170,42 @@ class DuelEngine:
             self.logger.info("Прервано при остановке: боёв %s, вызовов %s", len(sessions), len(invites))
         return sessions, invites
 
-    def restore(self, sessions: list[DuelSession], invites: list[DuelInvite]) -> None:
+    def restore(
+        self, sessions: list[DuelSession], invites: list[DuelInvite]
+    ) -> tuple[list[DuelSession], list[DuelSession]]:
         """Возвращает в игру бои и вызовы, сохранённые при остановке бота.
 
-        Если в снимке оба игрока уже выбрали ход (так сохраняла версия с фазой броска), раунд переигрывается.
+        В чате остаётся не больше одного боя: лишние (снимок старой версии, разрешавшей несколько боёв
+        в чате) завершаются без рейтинга. Если в снимке оба игрока уже выбрали ход (так сохраняла версия
+        с фазой броска), раунд переигрывается.
+
+        Returns:
+            (бои, оставленные в игре; бои, отброшенные как второй и последующие в своём чате).
         """
+        restored: list[DuelSession] = []
+        dropped: list[DuelSession] = []
+        busy_chats: set[int] = set()
         for session in sessions:
+            if session.chat_id in busy_chats:
+                session.phase = DuelPhase.FINISHED
+                dropped.append(session)
+                continue
+            busy_chats.add(session.chat_id)
             if session.p1.choice is not None and session.p2.choice is not None:
                 session.p1.choice = session.p2.choice = None
             session.phase = DuelPhase.CHOOSING
             self.sessions[(session.chat_id, session.message_id)] = session
+            restored.append(session)
         for invite in invites:
             self.invites[(invite.chat_id, invite.message_id)] = invite
-        if sessions or invites:
-            self.logger.info("Восстановлено после рестарта: боёв %s, вызовов %s", len(sessions), len(invites))
+        if restored or dropped or invites:
+            self.logger.info(
+                "Восстановлено после рестарта: боёв %s, вызовов %s, отброшено лишних боёв %s",
+                len(restored),
+                len(invites),
+                len(dropped),
+            )
+        return restored, dropped
 
     def _finish(self, session: DuelSession) -> None:
         session.phase = DuelPhase.FINISHED

@@ -134,6 +134,63 @@ async def test_invite_card_mentions_but_battle_uses_display_names(bot_env):
         assert "Alice" in battle_card and "@alice" not in battle_card
 
 
+def _cache_tags(repo, **tags_by_user):
+    """Puts fresh tags into the cache: save_user_tag is an UPDATE, so the chat_users row must exist first."""
+    for user, tag in tags_by_user.items():
+        person = {"alice": ALICE, "bob": BOB}[user]
+        repo.save_user(CHAT_ID, person.id, person.username, person.first_name)
+        repo.save_user_tag(CHAT_ID, person.id, tag, time.time())
+
+
+async def test_invite_uses_cached_tags_for_battle_names(bot_env):
+    """9.3: имена в вызове берутся из тегов, а карточка вызова остаётся с @упоминаниями."""
+    dp, bot, engine, repo = bot_env
+    _cache_tags(repo, alice="Сэр Алиса", bob="Лорд Боб")
+
+    with patch.object(Message, "answer", new=AsyncMock(return_value=_card())) as mock_answer:
+        await dp.feed_update(bot, _duel_command(1))
+
+    invite_card = mock_answer.call_args.args[0]
+    assert "@alice" in invite_card and "@bob" in invite_card
+    invite = engine.get_invite(CHAT_ID, 777)
+    assert (invite.challenger_name, invite.target_name) == ("Сэр Алиса", "Лорд Боб")
+
+
+async def test_invite_by_username_uses_cached_tag(bot_env):
+    dp, bot, engine, repo = bot_env
+    await dp.feed_update(bot, make_msg_update(1, BOB, "Всем привет в таверне!"))
+    _cache_tags(repo, alice="Сэр Алиса", bob="Лорд Боб")
+    entities = [
+        MessageEntity(type="bot_command", offset=0, length=5),
+        MessageEntity(type="mention", offset=6, length=4),
+    ]
+
+    with patch.object(Message, "answer", new=AsyncMock(return_value=_card())):
+        await dp.feed_update(bot, make_msg_update(2, ALICE, "/duel @bob", entities=entities))
+
+    invite = engine.get_invite(CHAT_ID, 777)
+    assert (invite.challenger_name, invite.target_name) == ("Сэр Алиса", "Лорд Боб")
+
+
+async def test_tags_reach_battle_card_and_top(bot_env):
+    dp, bot, engine, repo = bot_env
+    _cache_tags(repo, alice="Сэр Алиса", bob="Лорд Боб")
+
+    with patch.object(Message, "answer", new=AsyncMock(return_value=_card())):
+        await dp.feed_update(bot, _duel_command(1))
+
+    with patch.object(Message, "edit_text", new=AsyncMock()) as mock_edit:
+        await dp.feed_update(bot, make_callback_update(2, BOB, ACCEPT, msg_id=777))
+        session = engine.get_session(CHAT_ID, 777)
+        assert (session.p1.name, session.p2.name) == ("Сэр Алиса", "Лорд Боб")
+        battle_card = mock_edit.call_args.kwargs["text"]
+        assert "Сэр Алиса" in battle_card and "Лорд Боб" in battle_card
+        await dp.feed_update(bot, make_callback_update(3, BOB, SURRENDER, msg_id=777))
+        await dp.feed_update(bot, make_callback_update(4, BOB, SURRENDER, msg_id=777))
+
+    assert [s.nickname for s in repo.get_top(CHAT_ID)] == ["Сэр Алиса", "Лорд Боб"]
+
+
 async def test_names_are_stored_raw_and_escaped_in_cards(bot_env):
     dp, bot, engine, repo = bot_env
     tom = TROLL.model_copy(update={"first_name": "Tom & <Jerry>"})
@@ -378,17 +435,41 @@ async def test_expired_invite_cannot_be_accepted(bot_env):
     assert engine.get_invite(CHAT_ID, 703) is None
 
 
-async def test_accept_when_player_already_busy(bot_env):
+async def test_accept_refused_while_chat_busy_keeps_invite(bot_env):
+    """Пока в чате идёт бой, второй вызов не принять: окно с фразой, вызов остаётся открытым (9.4)."""
     dp, bot, engine, _ = bot_env
-    engine.start_duel(CHAT_ID, 900, 10, "@alice", 30, "Troll")
+    session = engine.start_duel(CHAT_ID, 900, 10, "@alice", 30, "Troll")
     make_invite(engine, msg_id=704)
 
     with patch.object(Message, "edit_text", new=AsyncMock()) as mock_edit:
         await dp.feed_update(bot, make_callback_update(1, BOB, ACCEPT, msg_id=704))
-        assert "уже вступил в другой бой" in mock_edit.call_args.kwargs["text"]
 
+    [answer] = callback_answers(bot)
+    assert answer.show_alert is True
+    assert answer.text == texts.render_chat_busy_alert(session)
     assert engine.get_session(CHAT_ID, 704) is None
-    assert engine.get_invite(CHAT_ID, 704) is None
+    assert engine.get_invite(CHAT_ID, 704) is not None  # вызов не закрыт — примут после боя
+    mock_edit.assert_not_awaited()
+
+
+async def test_second_duel_refused_while_battle_active(bot_env):
+    """Новый /duel при идущем бое в чате отклоняется фразой «Сейчас сражаются…» (9.4)."""
+    dp, bot, engine, _ = bot_env
+    make_invite(engine, msg_id=500)
+    with patch.object(Message, "edit_text", new=AsyncMock()):
+        await dp.feed_update(bot, make_callback_update(1, BOB, ACCEPT, msg_id=500))
+    assert engine.get_session(CHAT_ID, 500) is not None
+
+    entities = [MessageEntity(type="bot_command", offset=0, length=5)]
+    reply_to = Message(
+        message_id=1, date=datetime.datetime.now(), chat=Chat(id=CHAT_ID, type="supergroup"), from_user=BOB, text="hi"
+    )
+    with patch.object(Message, "reply", new=AsyncMock()) as mock_reply:
+        await dp.feed_update(bot, make_msg_update(2, ALICE, "/duel", entities=entities, reply_to=reply_to))
+
+    text = mock_reply.call_args.args[0]
+    assert "Сейчас сражаются" in text and "@alice" in text and "@bob" in text
+    assert engine.invites == {}  # второй вызов не создан
 
 
 async def test_stale_old_format_button_is_answered(bot_env):
@@ -570,6 +651,27 @@ async def test_startup_drops_gone_cards_and_expired_invites(bot_env):
     assert engine2.sessions == {} and engine2.invites == {}
     assert engine2.is_user_busy(CHAT_ID, 10) is False
     assert any("истёк" in c.kwargs["text"] for c in mock_edit.await_args_list)
+
+
+async def test_startup_keeps_one_duel_per_chat(bot_env):
+    """Снимок старой версии с двумя боями в чате: возобновляется один, второй помечается прерванным (9.4)."""
+    dp, bot, engine, repo = bot_env
+    engine.start_duel(CHAT_ID, 760, 10, "@alice", 20, "@bob")
+    engine.start_duel(CHAT_ID, 761, 30, "Troll", 40, "Eve")  # второй бой того же чата
+    await dp.emit_shutdown(bot=bot, **dp.workflow_data)
+
+    dp2, engine2 = _restart(dp, engine, repo)
+    with patch.object(Message, "edit_text", new=AsyncMock()) as mock_edit:
+        await dp2.emit_startup(bot=bot, **dp2.workflow_data)
+
+    assert engine2.get_session(CHAT_ID, 760) is not None
+    assert engine2.get_session(CHAT_ID, 761) is None
+    assert engine2.get_chat_session(CHAT_ID).message_id == 760
+    assert engine2.is_user_busy(CHAT_ID, 30) is False  # игрок отброшенного боя свободен
+    cards = {c.kwargs["text"] for c in mock_edit.await_args_list}
+    assert any("ДУЭЛЬ" in t and "⏸" not in t for t in cards)  # бой возобновлён
+    assert any("прерван" in t for t in cards)  # лишний бой помечен прерванным
+    cancel_timers(engine2)
 
 
 async def test_shutdown_marks_cards_interrupted_when_snapshot_fails(bot_env):

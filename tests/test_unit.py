@@ -163,24 +163,30 @@ def test_suspended_snapshot_survives_new_column_from_future_migration(repo, engi
     assert (inv.message_id, inv.challenger_name, inv.target_name, inv.expires_at) == (200, "Eve", "Frank", 1060.0)
 
 
-def test_restore_registers_sessions_and_invites(engine, repo):
+def test_restore_keeps_one_duel_per_chat(engine, repo):
+    """В чате остаётся один бой: лишние из снимка завершаются без рейтинга (9.4, вариант «оставить один»)."""
     both_chose = engine.start_duel(1, 100, 10, "Alice", 20, "Bob")  # снимок старой версии, остановленной на броске
     both_chose.p1.choice = both_chose.p2.choice = Zone.TOP
-    choosing = engine.start_duel(1, 101, 30, "Carol", 40, "Dave")
-    invite = engine.create_invite(1, 200, 50, "Eve", 60, "Frank")
+    second_in_chat = engine.start_duel(1, 101, 30, "Carol", 40, "Dave")
+    engine.start_duel(2, 200, 50, "Eve", 60, "Frank")
+    invite = engine.create_invite(1, 300, 70, "Mallory", 80, "Trent")
     repo.save_suspended(*engine.interrupt_all(), now=0.0)
     sessions, invites = repo.pop_suspended(now=0.0)
 
-    engine.restore(sessions, invites)
+    restored, dropped = engine.restore(sessions, invites)
 
     replayed = engine.get_session(1, 100)
     assert replayed.phase is DuelPhase.CHOOSING
     assert replayed.p1.choice is None and replayed.p2.choice is None  # раунд переигрывается
     assert (replayed.p1.hp, replayed.p2.hp) == (5, 5)
-    assert engine.get_session(1, 101).phase is DuelPhase.CHOOSING
-    assert engine.is_user_busy(1, 40) is True
-    assert engine.get_invite(1, 200).challenger_id == invite.challenger_id
-    assert choosing.phase is DuelPhase.FINISHED  # старые объекты не воскресают
+    assert restored[0] is replayed and restored[1] is engine.get_session(2, 200)
+    # Второй бой того же чата отброшен и завершён без рейтинга
+    assert engine.get_session(1, 101) is None
+    assert dropped == [second_in_chat]
+    assert dropped[0].phase is DuelPhase.FINISHED
+    assert engine.get_session(2, 200).phase is DuelPhase.CHOOSING  # бой в другом чате сохраняется
+    assert engine.is_user_busy(1, 40) is False  # игрок отброшенного боя свободен
+    assert engine.get_invite(1, 300).challenger_id == invite.challenger_id
 
 
 # ---------- Приглашения ----------
@@ -202,6 +208,42 @@ def test_accept_invite_refused_when_player_busy(engine):
 
     assert engine.accept_invite(invite) is None
     assert engine.get_invite(1, 100) is invite  # решение о закрытии остаётся за обработчиком
+
+
+def test_accept_invite_refused_when_chat_has_battle(engine):
+    """В чате уже идёт бой: приглашение не принимается, вызов остаётся открытым (9.4)."""
+    engine.start_duel(1, 900, 30, "Troll", 40, "Eve")
+    invite = engine.create_invite(1, 100, 10, "Alice", 20, "Bob")
+
+    assert engine.accept_invite(invite) is None
+    assert engine.get_invite(1, 100) is invite
+    assert engine.get_chat_session(1).message_id == 900
+
+
+def test_get_chat_session_is_per_chat_and_first_win(engine):
+    first = engine.start_duel(1, 100, 10, "Alice", 20, "Bob")
+    engine.start_duel(1, 101, 30, "Carol", 40, "Dave")  # start_duel низкоуровневый: второй бой «возможен»
+    assert engine.get_chat_session(1) is first
+    assert engine.get_chat_session(2) is None
+
+
+@pytest.mark.parametrize("finish", ["knockout", "surrender", "timeout", "cancel", "drop"])
+def test_chat_is_freed_after_battle_ends(engine, finish):
+    session = engine.start_duel(1, 100, 10, "Alice", 20, "Bob")
+    match finish:
+        case "knockout":
+            session.p2.hp = 1
+            engine.choose(session, session.p1, MoveKind.ATTACK, Zone.TOP)
+            engine.choose(session, session.p2, MoveKind.DEFEND, Zone.BOT)
+        case "surrender":
+            engine.surrender(session, session.p2)
+        case "timeout":
+            engine.resolve_timeout(session)
+        case "cancel":
+            engine.cancel_user_duel(1, 10)
+        case "drop":
+            engine.drop_session(1, 100)
+    assert engine.get_chat_session(1) is None
 
 
 def test_invite_expiry(engine):
@@ -474,6 +516,7 @@ def test_cards_escape_raw_names(engine, service):
         texts.render_paused(session),
         texts.render_cancelled(session, EVIL),
         texts.render_interrupted(session),
+        texts.render_chat_busy(session),
     ):
         _assert_shown_literally(text)
 
@@ -591,12 +634,22 @@ def test_cards_and_top_truncate_long_names(engine, service):
         texts.render_invite_interrupted(invite),
         texts.render_cancelled(session, LONG_NAME),
         texts.render_interrupted(session),
+        texts.render_chat_busy(session),
         texts.render_outcome(service.finish(engine.surrender(surrender, surrender.p2)), 10),
         texts.render_outcome(service.finish(engine.resolve_timeout(timeout)), 10),
     ]
     for text in texts_to_check:
         assert html.escape(LONG_SHORT) in text
         assert "Я" * 24 not in text
+
+
+def test_chat_busy_alert_is_plain_truncated_and_fits(engine):
+    """Всплывающее окно кнопки — простой текст из обрезанных имён, в пределах лимита callback."""
+    session = engine.start_duel(1, 1, 10, LONG_NAME, 20, LONG_NAME)
+    alert = texts.render_chat_busy_alert(session)
+    assert LONG_SHORT in alert
+    assert "Я" * 24 not in alert
+    assert len(alert) <= 200  # лимит текста всплывающего окна callback-кнопки
 
 
 @pytest.mark.parametrize(

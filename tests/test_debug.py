@@ -163,10 +163,12 @@ async def test_evil_name_is_escaped_in_card(stand):
 async def test_second_bot_duel_is_refused_while_busy(stand):
     dp, bot, engine, _ = stand
     await _start_bot_duel(dp, bot)
+    session = engine.get_session(CHAT_ID, CARD_ID)
+    bot.reset_mock()
     await _start_bot_duel(dp, bot)
 
     assert len(engine.sessions) == 1
-    assert callback_answers(bot)[-1].text == texts.DEBUG_BUSY
+    assert callback_answers(bot)[-1].text == texts.render_chat_busy_alert(session)
 
 
 async def test_incoming_clicks_and_messages_are_logged(stand, caplog):
