@@ -219,10 +219,13 @@ class DuelEngine:
     def choose(
         self, session: DuelSession, player: Player, kind: MoveKind, zone: Zone
     ) -> tuple[ChoiceResult, DuelOutcome | None]:
-        """Принимает ход игрока; второй выбор в раунде сразу рассчитывает раунд.
+        """Принимает ход игрока и фиксирует его: повторное нажатие ход не меняет (9.9).
+
+        Раунд не рассчитывается здесь: когда оба выбрали, сессия переходит в ROLLING,
+        а итог выдаёт resolve_round после паузы «на обдумывание».
 
         Returns:
-            Результат выбора и итог боя, если раунд закончился нокаутом.
+            Результат выбора; outcome всегда None (расчёт — отдельным вызовом resolve_round).
         """
         if session.phase is not DuelPhase.CHOOSING:
             raise ValueError(f"choose вызван в фазе {session.phase}")
@@ -231,13 +234,26 @@ class DuelEngine:
             return ChoiceResult.MUST_ATTACK, None
         if not is_attacker and kind is not MoveKind.DEFEND:
             return ChoiceResult.MUST_DEFEND, None
-        if player.choice == zone and session.surrender_confirm_id is None:
+        if player.choice is not None:
             return ChoiceResult.ALREADY_CHOSEN, None
         player.choice = zone
         session.surrender_confirm_id = None
-        if session.p1.choice and session.p2.choice:
-            return ChoiceResult.ROUND_RESOLVED, self._resolve_round(session)
+        if session.p1.choice is not None and session.p2.choice is not None:
+            session.phase = DuelPhase.ROLLING
+            return ChoiceResult.ROUND_RESOLVED, None
         return ChoiceResult.ACCEPTED, None
+
+    def resolve_round(self, session: DuelSession) -> DuelOutcome | None:
+        """Считает раунд, когда оба выбрали (фаза ROLLING). Идемпотентна.
+
+        Returns:
+            Итог боя при нокауте, иначе None; None и если бой уже не в фазе броска.
+        """
+        if self.get_session(session.chat_id, session.message_id) is not session:
+            return None
+        if session.phase is not DuelPhase.ROLLING:
+            return None
+        return self._resolve_round(session)
 
     def _resolve_round(self, session: DuelSession) -> DuelOutcome | None:
         """Рассчитывает раунд, когда оба выбрали. Возвращает итог, если бой окончен нокаутом."""
@@ -254,6 +270,7 @@ class DuelEngine:
 
         session.attacker_id = dfn.id
         session.p1.choice = session.p2.choice = None
+        session.phase = DuelPhase.CHOOSING
         return None
 
     # ---------- Сдача и таймаут ----------

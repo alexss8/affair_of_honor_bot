@@ -26,9 +26,10 @@ from helpers import (
 
 from bot.config import Config
 from bot.domain.engine import DuelEngine
+from bot.domain.models import DuelPhase
 from bot.storage.sqlite_repo import SQLiteRepository
 from bot.telegram.callbacks import DebugAction, DebugCb
-from bot.telegram.handlers import debug, router
+from bot.telegram.handlers import battle, debug, router
 from bot.telegram.rate_limiter import GROUP_FALLBACK_LIMIT, RateLimiter
 from bot.telegram.ui import texts
 
@@ -104,6 +105,22 @@ async def test_debug_buttons_ignore_non_admin(stand):
     with patch.object(Message, "answer", new=AsyncMock(return_value=_card())):
         await dp.feed_update(bot, make_callback_update(1, BOB, BOT_DUEL))
     assert engine.sessions == {}
+
+
+async def test_bot_duel_skips_roll_pause(stand, monkeypatch):
+    """В бою с ботом пауза «на обдумывание» не применяется: стенд не должен ждать 1.5–5 с на каждый ход."""
+    dp, bot, engine, _ = stand
+    await _start_bot_duel(dp, bot)
+
+    def boom(*_args):
+        raise AssertionError("roll_pause не должен вызываться в бою с ботом")
+
+    monkeypatch.setattr(battle, "roll_pause", boom)
+    with patch.object(Message, "edit_text", new=AsyncMock()):
+        await dp.feed_update(bot, make_callback_update(2, ALICE, ATTACK_TOP, msg_id=CARD_ID))
+
+    session = engine.get_session(CHAT_ID, CARD_ID)
+    assert session is None or session.phase is DuelPhase.CHOOSING
 
 
 async def test_bot_duel_each_player_move_resolves_round(stand):

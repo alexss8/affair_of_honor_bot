@@ -50,8 +50,8 @@ def session(engine):
 def play_round(engine, session, attack: Zone, defend: Zone):
     assert engine.choose(session, session.attacker, MoveKind.ATTACK, attack) == (ChoiceResult.ACCEPTED, None)
     result, outcome = engine.choose(session, session.defender, MoveKind.DEFEND, defend)
-    assert result is ChoiceResult.ROUND_RESOLVED
-    return outcome
+    assert result is ChoiceResult.ROUND_RESOLVED and outcome is None
+    return engine.resolve_round(session)
 
 
 # ---------- Репозиторий ----------
@@ -236,6 +236,7 @@ def test_chat_is_freed_after_battle_ends(engine, finish):
             session.p2.hp = 1
             engine.choose(session, session.p1, MoveKind.ATTACK, Zone.TOP)
             engine.choose(session, session.p2, MoveKind.DEFEND, Zone.BOT)
+            engine.resolve_round(session)
         case "surrender":
             engine.surrender(session, session.p2)
         case "timeout":
@@ -298,20 +299,44 @@ def test_choice_rules(engine, session):
     assert engine.choose(session, bob, MoveKind.ATTACK, Zone.TOP) == (ChoiceResult.MUST_DEFEND, None)
     assert engine.choose(session, alice, MoveKind.ATTACK, Zone.TOP) == (ChoiceResult.ACCEPTED, None)
     assert engine.choose(session, alice, MoveKind.ATTACK, Zone.TOP) == (ChoiceResult.ALREADY_CHOSEN, None)
-    assert engine.choose(session, alice, MoveKind.ATTACK, Zone.BOT) == (ChoiceResult.ACCEPTED, None)  # передумала
+    # Выбор фиксирован (9.9): другая зона не меняет ход
+    assert engine.choose(session, alice, MoveKind.ATTACK, Zone.BOT) == (ChoiceResult.ALREADY_CHOSEN, None)
+    assert alice.choice is Zone.TOP
     assert engine.choose(session, bob, MoveKind.DEFEND, Zone.TOP) == (ChoiceResult.ROUND_RESOLVED, None)
+    assert session.phase is DuelPhase.ROLLING
 
 
-def test_second_choice_resolves_round_at_once(engine, session):
+def test_second_choice_waits_for_resolve(engine, session):
     engine.choose(session, session.p1, MoveKind.ATTACK, Zone.TOP)
 
     assert engine.choose(session, session.p2, MoveKind.DEFEND, Zone.BOT) == (ChoiceResult.ROUND_RESOLVED, None)
 
+    # Раунд ещё не рассчитан: ждём паузы и явного resolve_round
+    assert session.phase is DuelPhase.ROLLING
+    assert session.p2.hp == 5
+
+    assert engine.resolve_round(session) is None
     assert session.p2.hp == 4
     assert session.attacker_id == 20
     assert session.p1.choice is None and session.p2.choice is None
     assert session.phase is DuelPhase.CHOOSING
     assert "Alice" in session.last_log
+
+
+def test_resolve_round_is_idempotent(engine, session):
+    engine.choose(session, session.p1, MoveKind.ATTACK, Zone.TOP)
+    engine.choose(session, session.p2, MoveKind.DEFEND, Zone.BOT)
+
+    engine.resolve_round(session)
+    assert engine.resolve_round(session) is None
+
+
+def test_resolve_round_after_surrender_returns_none(engine, session):
+    engine.choose(session, session.p1, MoveKind.ATTACK, Zone.TOP)
+    engine.choose(session, session.p2, MoveKind.DEFEND, Zone.BOT)
+    engine.surrender(session, session.p2)
+
+    assert engine.resolve_round(session) is None
 
 
 def test_second_choice_returns_knockout(engine, session):
@@ -320,11 +345,25 @@ def test_second_choice_returns_knockout(engine, session):
 
     result, outcome = engine.choose(session, session.p2, MoveKind.DEFEND, Zone.BOT)
 
-    assert result is ChoiceResult.ROUND_RESOLVED
+    assert result is ChoiceResult.ROUND_RESOLVED and outcome is None
+    assert session.phase is DuelPhase.ROLLING
+
+    outcome = engine.resolve_round(session)
     assert outcome.kind is OutcomeKind.KNOCKOUT
     assert outcome.winner is session.p1 and outcome.loser is session.p2
     assert session.phase is DuelPhase.FINISHED
     assert engine.get_session(1, 100) is None
+
+
+def test_rolling_card_hides_result_and_offers_no_moves(engine, session):
+    engine.choose(session, session.p1, MoveKind.ATTACK, Zone.TOP)
+    engine.choose(session, session.p2, MoveKind.DEFEND, Zone.BOT)
+
+    text = texts.render_battle(session)
+    assert texts.ROLLING_TEXT in text
+    markup = keyboards.battle_keyboard(session)
+    callbacks = [b.callback_data for row in markup.inline_keyboard for b in row if b.callback_data]
+    assert callbacks == []  # в фазе броска кнопок ходов нет
 
 
 def test_choose_in_finished_duel_raises(engine, session):
@@ -453,8 +492,9 @@ def test_render_battle_status_icons_and_persistent_log(engine, session):
     assert "🟢 Защищается: <b>Bob</b>" in after_att_choice
     assert "Бой начался! Выбирайте действия." in after_att_choice
 
-    # 3. Защищающийся выбрал блок -> раунд сразу рассчитан: роли поменялись, кружки сбросились, фраза новая
+    # 3. Защищающийся выбрал блок -> после паузы раунд рассчитан: роли поменялись, кружки сбросились, фраза новая
     engine.choose(session, session.p2, MoveKind.DEFEND, Zone.BOT)
+    engine.resolve_round(session)
     next_round_text = texts.render_battle(session)
     assert "🔴 Атакует: <b>Bob</b>" in next_round_text
     assert "🟢 Защищается: <b>Alice</b>" in next_round_text

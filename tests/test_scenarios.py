@@ -31,6 +31,7 @@ from helpers import (
     make_callback_update,
     make_invite,
     make_msg_update,
+    move,
 )
 
 from bot.config import Config
@@ -38,7 +39,7 @@ from bot.domain.engine import DuelEngine
 from bot.domain.models import DuelPhase, MoveKind, Zone
 from bot.storage.sqlite_repo import SQLiteRepository
 from bot.telegram.duel_cards import refresh_card
-from bot.telegram.handlers import router
+from bot.telegram.handlers import battle, router
 from bot.telegram.rate_limiter import RateLimiter
 from bot.telegram.ui import texts
 
@@ -58,6 +59,16 @@ def bot_env(tmp_path):
     yield dp, bot, engine, repo
     cancel_timers(engine)
     router._parent_router = None
+
+
+@pytest.fixture(autouse=True)
+def _no_roll_pause(monkeypatch):
+    """Без искусственной паузы «на обдумывание»: сценарии не должны ждать по 1.5–5 с на раунд."""
+
+    async def _instant(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(battle, "_sleep", _instant)
 
 
 def _timeout_config(seconds: float) -> Config:
@@ -310,7 +321,7 @@ async def test_full_duel_and_surrender_scenario(bot_env):
             for call in mock_edit.call_args_list
             if call.kwargs.get("reply_markup")
         ]
-        assert mock_edit.await_count == 2  # по правке на каждый выбор, без фазы броска
+        assert mock_edit.await_count == 3  # правка на первый выбор + «🎲» и итог раунда после паузы
         assert not any("Бросок кубиков" in f for f in all_footers)
         round_result_text = all_texts[-1]
         assert "Бой начался! Выбирайте действия." not in round_result_text
@@ -480,7 +491,7 @@ async def test_stale_old_format_button_is_answered(bot_env):
     assert "кнопка устарела" in str(bot.call_args_list)
 
 
-async def test_second_choice_answers_and_shows_next_round(bot_env):
+async def test_second_choice_shows_dice_then_next_round(bot_env):
     dp, bot, engine, _ = bot_env
     session = engine.start_duel(CHAT_ID, 500, 10, "@alice", 20, "@bob")
     engine.choose(session, session.p1, MoveKind.ATTACK, Zone.TOP)
@@ -490,11 +501,14 @@ async def test_second_choice_answers_and_shows_next_round(bot_env):
 
     [answer] = callback_answers(bot)
     assert answer.text == "Выбор принят!"
-    mock_edit.assert_awaited_once()
-    assert "🔴 Атакует: <b>@bob</b>" in mock_edit.call_args.kwargs["text"]
+    assert mock_edit.await_count == 2
+    dice_text = mock_edit.await_args_list[0].kwargs["text"]
+    result_text = mock_edit.await_args_list[1].kwargs["text"]
+    assert texts.ROLLING_TEXT in dice_text
+    assert "🔴 Атакует: <b>@bob</b>" in result_text
 
 
-async def test_knockout_by_second_choice_edits_card_once(bot_env):
+async def test_knockout_by_second_choice_shows_dice_then_outcome(bot_env):
     dp, bot, engine, repo = bot_env
     session = engine.start_duel(CHAT_ID, 500, 10, "@alice", 20, "@bob")
     session.p2.hp = 1
@@ -503,10 +517,43 @@ async def test_knockout_by_second_choice_edits_card_once(bot_env):
     with patch.object(Message, "edit_text", new=AsyncMock()) as mock_edit:
         await dp.feed_update(bot, make_callback_update(1, BOB, DEFEND_BOT))
 
-    mock_edit.assert_awaited_once()
-    assert "ОКОНЧЕНА" in mock_edit.call_args.kwargs["text"]
+    assert mock_edit.await_count == 2
+    assert texts.ROLLING_TEXT in mock_edit.await_args_list[0].kwargs["text"]
+    assert "ОКОНЧЕНА" in mock_edit.await_args_list[1].kwargs["text"]
     assert engine.get_session(CHAT_ID, 500) is None
     assert [(s.nickname, s.wins) for s in repo.get_top(CHAT_ID)] == [("@alice", 1), ("@bob", 0)]
+
+
+async def test_repeated_choice_is_frozen_and_skips_card_edit(bot_env):
+    """Выбор фиксирован (9.9): повторное нажатие (в т.ч. другой зоной) не меняет ход и не правит карточку."""
+    dp, bot, engine, _ = bot_env
+    session = engine.start_duel(CHAT_ID, 500, 10, "@alice", 20, "@bob")
+
+    with patch.object(Message, "edit_text", new=AsyncMock()):
+        await dp.feed_update(bot, make_callback_update(1, ALICE, ATTACK_TOP))
+    assert session.p1.choice is Zone.TOP
+
+    with patch.object(Message, "edit_text", new=AsyncMock()) as mock_edit:
+        await dp.feed_update(bot, make_callback_update(2, ALICE, move(MoveKind.ATTACK, Zone.BOT)))
+
+    assert session.p1.choice is Zone.TOP  # ход не изменился
+    mock_edit.assert_not_awaited()
+    assert "уже" in callback_answers(bot)[-1].text.lower()
+
+
+async def test_move_during_roll_is_rejected_without_edit(bot_env):
+    """Пока идёт бросок, нажатия не принимаются и карточка не перерисовывается."""
+    dp, bot, engine, _ = bot_env
+    session = engine.start_duel(CHAT_ID, 500, 10, "@alice", 20, "@bob")
+    engine.choose(session, session.p1, MoveKind.ATTACK, Zone.TOP)
+    engine.choose(session, session.p2, MoveKind.DEFEND, Zone.BOT)
+    assert session.phase is DuelPhase.ROLLING
+
+    with patch.object(Message, "edit_text", new=AsyncMock()) as mock_edit:
+        await dp.feed_update(bot, make_callback_update(1, ALICE, ATTACK_TOP))
+
+    mock_edit.assert_not_awaited()
+    assert "рассчитывается" in callback_answers(bot)[-1].text.lower()
 
 
 async def test_stale_card_refresh_does_not_overwrite_outcome(bot_env):
@@ -827,6 +874,17 @@ async def _limiter_paused_for(seconds: int) -> RateLimiter:
     with contextlib.suppress(TelegramRetryAfter):
         await limiter(flood, None, EditMessageText(chat_id=CHAT_ID, message_id=500, text="x"))
     return limiter
+
+
+@pytest.mark.parametrize(("paused", "expected"), [(0, battle.ROLL_BASE_SEC), (10, battle.ROLL_MAX_SEC)])
+async def test_roll_pause_is_adaptive(paused, expected):
+    """Пауза «на обдумывание» в простое — база, под паузой лимитера растёт до потолка."""
+    clock = FakeClock()
+    limiter = RateLimiter(clock=clock, sleep=clock.sleep)
+    if paused:
+        limiter = await _limiter_paused_for(paused)
+    with patch.object(battle.random, "uniform", return_value=0.0):
+        assert battle.roll_pause(limiter, CHAT_ID) == expected
 
 
 async def _start_battle(dp, bot, engine) -> None:

@@ -3,6 +3,7 @@ import math
 
 from bot.domain.models import (
     DuelInvite,
+    DuelPhase,
     DuelSession,
     OutcomeKind,
     Player,
@@ -99,9 +100,20 @@ def render_invite_interrupted(invite: DuelInvite) -> str:
     )
 
 
+ROLLING_TEXT = "🎲 Решается судьба раунда…"
+
+
 def render_battle(session: DuelSession) -> str:
     def hp_bar(hp: int) -> str:
         return "❤️" * hp + "🖤" * (session.max_hp - hp)
+
+    if session.phase is DuelPhase.ROLLING:
+        return (
+            f"⚔️ <b>ДУЭЛЬ</b> ⚔️\n\n"
+            f"{hp_bar(session.p1.hp)} {_name(session.p1.name)}\n"
+            f"{hp_bar(session.p2.hp)} {_name(session.p2.name)}\n\n"
+            f"{ROLLING_TEXT}"
+        )
 
     log_block = f"<i>{_h(session.last_log)}</i>\n\n" if session.last_log else ""
 

@@ -3,7 +3,7 @@ from collections.abc import Callable
 from aiogram.filters.callback_data import CallbackData
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-from bot.domain.models import DuelSession, MoveKind, Zone
+from bot.domain.models import DuelPhase, DuelSession, MoveKind, Zone
 from bot.telegram.callbacks import (
     ConfirmAction,
     DebugAction,
@@ -15,7 +15,7 @@ from bot.telegram.callbacks import (
     TopResetCb,
     TournamentEndCb,
 )
-from bot.telegram.ui.texts import short_name
+from bot.telegram.ui.texts import ROLLING_TEXT, short_name
 
 
 def debug_keyboard() -> InlineKeyboardMarkup:
@@ -74,6 +74,9 @@ def _move_button(text: str, kind: MoveKind, zone: Zone, style: str) -> InlineKey
 
 
 def battle_keyboard(session: DuelSession) -> InlineKeyboardMarkup:
+    if session.phase is DuelPhase.ROLLING:
+        # Кнопки-заглушки: пока идёт бросок, стучать некуда (9.9)
+        return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=ROLLING_TEXT)]])
     if session.surrender_confirm_id is not None:
         footer_text = "⚠️ Точно сдаться? (нажми еще раз)"
     elif session.p1.choice and not session.p2.choice:

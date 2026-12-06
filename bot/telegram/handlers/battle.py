@@ -1,9 +1,12 @@
+import asyncio
+import random
+
 from aiogram import Bot, Router
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, Message
 
 from bot.domain.engine import DuelEngine
-from bot.domain.models import ChoiceResult, DuelSession, Player
+from bot.domain.models import ChoiceResult, DuelPhase, DuelSession, Player
 from bot.services.duel_service import DuelService
 from bot.storage.base import BaseRepository
 from bot.telegram.callbacks import MoveCb, SurrenderCb
@@ -18,14 +21,33 @@ router = Router(name="battle")
 # Обычное окно чата (3 правки за 3 с) задерживает карточку до ~2 с — это ещё не притормаживание
 SLOW_HINT_SEC = 3.0
 
+# Пауза «на обдумывание» перед расчётом раунда (9.9): база в простое, растёт вслед за ожиданием слота лимитера
+ROLL_BASE_SEC = 1.5
+ROLL_MAX_SEC = 5.0
+ROLL_JITTER_SEC = 0.7
+
 # Ответ игроку на нажатие кнопки хода: (текст, показать как alert)
 _CHOICE_REPLIES: dict[ChoiceResult, tuple[str, bool]] = {
     ChoiceResult.ACCEPTED: ("Выбор принят! Ждем соперника.", False),
     ChoiceResult.ROUND_RESOLVED: ("Выбор принят!", False),
     ChoiceResult.MUST_ATTACK: ("Сейчас твой ход АТАКОВАТЬ! Выбери один из ударов.", True),
     ChoiceResult.MUST_DEFEND: ("Сейчас твой ход ЗАЩИЩАТЬСЯ! Выбери один из блоков.", True),
-    ChoiceResult.ALREADY_CHOSEN: ("Ты уже выбрал это действие! Ждем соперника.", False),
+    ChoiceResult.ALREADY_CHOSEN: ("Ты уже сделал ход! Ждем соперника.", False),
 }
+
+
+def roll_pause(limiter: RateLimiter, chat_id: int) -> float:
+    """Пауза «на обдумывание» перед расчётом раунда: база + ожидание слота лимитера, не больше потолка.
+
+    Разносит правки карточки по окну лимитера: под нагрузкой пауза длиннее, чтобы итог не встал в очередь.
+    """
+    wait = limiter.estimate_wait(chat_id)
+    return min(ROLL_MAX_SEC, ROLL_BASE_SEC + wait + random.uniform(0, ROLL_JITTER_SEC))
+
+
+async def _sleep(seconds: float) -> None:
+    """Отдельная обёртка над asyncio.sleep — в тестах подменяется, чтобы не ждать паузу."""
+    await asyncio.sleep(seconds)
 
 
 @router.message(Command("cancel"))
@@ -75,7 +97,10 @@ async def handle_move(
     if found is None:
         return
     session, player = found
-    result, outcome = engine.choose(session, player, callback_data.kind, callback_data.zone)
+    if session.phase is DuelPhase.ROLLING:
+        return await safe_answer_callback(cb, "🎲 Раунд уже рассчитывается…")
+
+    result, _ = engine.choose(session, player, callback_data.kind, callback_data.zone)
     reply, show_alert = _CHOICE_REPLIES[result]
     card_changes = result in (ChoiceResult.ACCEPTED, ChoiceResult.ROUND_RESOLVED)
     if card_changes:
@@ -86,7 +111,32 @@ async def handle_move(
     if not card_changes:
         return
 
-    if outcome is not None:
-        return await announce_outcome(cb.message, outcome, service)
+    if result is ChoiceResult.ROUND_RESOLVED:
+        return await _roll_and_show(cb.message, session, engine, service, limiter)
+
     if not await refresh_card(cb.message, session):
+        engine.drop_session(session.chat_id, session.message_id)
+
+
+async def _roll_and_show(
+    message: Message, session: DuelSession, engine: DuelEngine, service: DuelService, limiter: RateLimiter
+) -> None:
+    """Показывает «🎲», держит паузу и только затем считает раунд (9.9)."""
+    if not await refresh_card(message, session):
+        engine.drop_session(session.chat_id, session.message_id)
+        return
+    # Бот-соперник на стенде ходит мгновенно — искусственная пауза там не нужна
+    is_bot_duel = any(p.id < 0 for p in (session.p1, session.p2))
+    pause = 0.0 if is_bot_duel else roll_pause(limiter, message.chat.id)
+    if pause > 0:
+        await _sleep(pause)
+    # За время паузы бой мог закончиться (таймаут, сдача, отмена) — тогда итог уже показан
+    if engine.get_session(session.chat_id, session.message_id) is not session:
+        return
+    if session.phase is not DuelPhase.ROLLING:
+        return
+    outcome = engine.resolve_round(session)
+    if outcome is not None:
+        return await announce_outcome(message, outcome, service)
+    if not await refresh_card(message, session):
         engine.drop_session(session.chat_id, session.message_id)
