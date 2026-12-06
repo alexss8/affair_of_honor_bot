@@ -29,6 +29,24 @@ def create_bot(token: str, limiter: RateLimiter, *, trace: bool = False) -> Bot:
     return bot
 
 
+async def _set_group_menu(bot: Bot, top_limit: int, logger: logging.Logger) -> None:
+    """Меню команд в группах — подсказка, а не условие запуска.
+
+    Сетевой сбой при установке меню не должен останавливать бота: без меню бой работает, без polling — нет.
+    """
+    commands = [
+        BotCommand(command="duel", description="Вызвать на дуэль (@ник или Reply)"),
+        BotCommand(command="cancel", description="Отменить свою зависшую дуэль"),
+        BotCommand(command="top", description=f"Топ-{top_limit} дуэлянтов чата"),
+        BotCommand(command="ttop", description="Таблица текущего турнира"),
+        BotCommand(command="help", description="Правила игры и команды"),
+    ]
+    try:
+        await bot.set_my_commands(commands=commands, scope=BotCommandScopeAllGroupChats())
+    except TelegramAPIError as e:
+        logger.warning("Меню команд в группах не установлено (перезапустите бота после восстановления сети): %s", e)
+
+
 async def _set_owner_menu(bot: Bot, admin_id: int, logger: logging.Logger) -> None:
     """Меню служебных команд — только в личке владельца с ботом.
 
@@ -71,14 +89,7 @@ async def main(config: Config) -> None:
     include_handlers(dp, config)
 
     try:
-        group_commands = [
-            BotCommand(command="duel", description="Вызвать на дуэль (@ник или Reply)"),
-            BotCommand(command="cancel", description="Отменить свою зависшую дуэль"),
-            BotCommand(command="top", description=f"Топ-{config.top_limit} дуэлянтов чата"),
-            BotCommand(command="ttop", description="Таблица текущего турнира"),
-            BotCommand(command="help", description="Правила игры и команды"),
-        ]
-        await bot.set_my_commands(commands=group_commands, scope=BotCommandScopeAllGroupChats())
+        await _set_group_menu(bot, config.top_limit, logger)
         if config.admin_id:
             await _set_owner_menu(bot, config.admin_id, logger)
 

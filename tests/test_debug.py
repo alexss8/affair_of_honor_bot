@@ -140,7 +140,8 @@ async def test_bot_duel_each_player_move_resolves_round(stand):
     # Алиса защищается — бот уже выбрал удар, раунд рассчитан, атакует снова Алиса (если бой не кончился)
     with patch.object(Message, "edit_text", new=AsyncMock()):
         await dp.feed_update(bot, make_callback_update(3, ALICE, DEFEND_BOT, msg_id=CARD_ID))
-    assert [a.text for a in callback_answers(bot)][-2:] == ["Выбор принят!", "Выбор принят!"]
+    # В бою с ботом каждый ход сразу рассчитывает раунд — оба ответа сообщают о броске
+    assert [a.text for a in callback_answers(bot)][-2:] == ["Выбор принят! 🎲 Решается судьба раунда…"] * 2
     assert session.p1.choice is None and session.p2.choice is None
     assert session.attacker_id == ALICE.id or not session.is_active
 

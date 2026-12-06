@@ -11,6 +11,7 @@ from bot.telegram.callbacks import (
     InviteAction,
     InviteCb,
     MoveCb,
+    RollCb,
     SurrenderCb,
     TopResetCb,
     TournamentEndCb,
@@ -75,8 +76,11 @@ def _move_button(text: str, kind: MoveKind, zone: Zone, style: str) -> InlineKey
 
 def battle_keyboard(session: DuelSession) -> InlineKeyboardMarkup:
     if session.phase is DuelPhase.ROLLING:
-        # Кнопки-заглушки: пока идёт бросок, стучать некуда (9.9)
-        return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=ROLLING_TEXT)]])
+        # Кнопка-заглушка: пока идёт бросок, стучать некуда (9.9). callback_data обязателен —
+        # Telegram отклоняет inline-кнопку без него.
+        return InlineKeyboardMarkup(
+            inline_keyboard=[[InlineKeyboardButton(text=ROLLING_TEXT, callback_data=RollCb().pack())]]
+        )
     if session.surrender_confirm_id is not None:
         footer_text = "⚠️ Точно сдаться? (нажми еще раз)"
     elif session.p1.choice and not session.p2.choice:

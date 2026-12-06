@@ -38,6 +38,7 @@ from bot.config import Config
 from bot.domain.engine import DuelEngine
 from bot.domain.models import DuelPhase, MoveKind, Zone
 from bot.storage.sqlite_repo import SQLiteRepository
+from bot.telegram.callbacks import RollCb
 from bot.telegram.duel_cards import refresh_card
 from bot.telegram.handlers import battle, router
 from bot.telegram.rate_limiter import RateLimiter
@@ -321,7 +322,7 @@ async def test_full_duel_and_surrender_scenario(bot_env):
             for call in mock_edit.call_args_list
             if call.kwargs.get("reply_markup")
         ]
-        assert mock_edit.await_count == 3  # правка на первый выбор + «🎲» и итог раунда после паузы
+        assert mock_edit.await_count == 2  # правка на первый выбор + итог раунда (карточку броска не правим)
         assert not any("Бросок кубиков" in f for f in all_footers)
         round_result_text = all_texts[-1]
         assert "Бой начался! Выбирайте действия." not in round_result_text
@@ -491,7 +492,8 @@ async def test_stale_old_format_button_is_answered(bot_env):
     assert "кнопка устарела" in str(bot.call_args_list)
 
 
-async def test_second_choice_shows_dice_then_next_round(bot_env):
+async def test_second_choice_keeps_card_and_reports_roll(bot_env):
+    """Второй выбор: карточка стоит как была, бросок виден по тосту (решение владельца 06.12.2026)."""
     dp, bot, engine, _ = bot_env
     session = engine.start_duel(CHAT_ID, 500, 10, "@alice", 20, "@bob")
     engine.choose(session, session.p1, MoveKind.ATTACK, Zone.TOP)
@@ -500,15 +502,13 @@ async def test_second_choice_shows_dice_then_next_round(bot_env):
         await dp.feed_update(bot, make_callback_update(1, BOB, DEFEND_BOT))
 
     [answer] = callback_answers(bot)
-    assert answer.text == "Выбор принят!"
-    assert mock_edit.await_count == 2
-    dice_text = mock_edit.await_args_list[0].kwargs["text"]
-    result_text = mock_edit.await_args_list[1].kwargs["text"]
-    assert texts.ROLLING_TEXT in dice_text
+    assert answer.text == "Выбор принят! 🎲 Решается судьба раунда…"
+    assert mock_edit.await_count == 1  # только итог раунда, без правки «🎲»
+    result_text = mock_edit.await_args_list[0].kwargs["text"]
     assert "🔴 Атакует: <b>@bob</b>" in result_text
 
 
-async def test_knockout_by_second_choice_shows_dice_then_outcome(bot_env):
+async def test_knockout_by_second_choice_shows_outcome_once(bot_env):
     dp, bot, engine, repo = bot_env
     session = engine.start_duel(CHAT_ID, 500, 10, "@alice", 20, "@bob")
     session.p2.hp = 1
@@ -517,9 +517,8 @@ async def test_knockout_by_second_choice_shows_dice_then_outcome(bot_env):
     with patch.object(Message, "edit_text", new=AsyncMock()) as mock_edit:
         await dp.feed_update(bot, make_callback_update(1, BOB, DEFEND_BOT))
 
-    assert mock_edit.await_count == 2
-    assert texts.ROLLING_TEXT in mock_edit.await_args_list[0].kwargs["text"]
-    assert "ОКОНЧЕНА" in mock_edit.await_args_list[1].kwargs["text"]
+    assert mock_edit.await_count == 1
+    assert "ОКОНЧЕНА" in mock_edit.await_args_list[0].kwargs["text"]
     assert engine.get_session(CHAT_ID, 500) is None
     assert [(s.nickname, s.wins) for s in repo.get_top(CHAT_ID)] == [("@alice", 1), ("@bob", 0)]
 
@@ -551,6 +550,21 @@ async def test_move_during_roll_is_rejected_without_edit(bot_env):
 
     with patch.object(Message, "edit_text", new=AsyncMock()) as mock_edit:
         await dp.feed_update(bot, make_callback_update(1, ALICE, ATTACK_TOP))
+
+    mock_edit.assert_not_awaited()
+    assert "рассчитывается" in callback_answers(bot)[-1].text.lower()
+
+
+async def test_roll_placeholder_press_is_refused_without_edit(bot_env):
+    """Кнопка-заглушка «🎲» (9.9) отвечает подсказкой и не правит карточку."""
+    dp, bot, engine, _ = bot_env
+    session = engine.start_duel(CHAT_ID, 500, 10, "@alice", 20, "@bob")
+    engine.choose(session, session.p1, MoveKind.ATTACK, Zone.TOP)
+    engine.choose(session, session.p2, MoveKind.DEFEND, Zone.BOT)
+    assert session.phase is DuelPhase.ROLLING
+
+    with patch.object(Message, "edit_text", new=AsyncMock()) as mock_edit:
+        await dp.feed_update(bot, make_callback_update(1, ALICE, RollCb().pack()))
 
     mock_edit.assert_not_awaited()
     assert "рассчитывается" in callback_answers(bot)[-1].text.lower()

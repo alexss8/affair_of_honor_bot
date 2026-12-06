@@ -8,6 +8,8 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from aiogram import Bot, Dispatcher
+from aiogram.exceptions import TelegramNetworkError
+from aiogram.methods import GetMe
 from helpers import TOKEN
 
 import bot.__main__ as bot_main
@@ -18,7 +20,7 @@ from bot.domain.phrases import KNOCKOUT_PHRASES
 from bot.services.duel_service import DuelService
 from bot.storage.queued_repo import QueuedRepository
 from bot.storage.sqlite_repo import SQLiteRepository
-from bot.telegram.callbacks import InviteAction, InviteCb, MoveCb
+from bot.telegram.callbacks import InviteAction, InviteCb, MoveCb, RollCb
 from bot.telegram.handlers import router
 from bot.telegram.ui import keyboards, texts
 
@@ -113,6 +115,26 @@ async def test_main_closes_database_after_flushing_queue(tmp_path):
 
     assert calls == ["stop_worker", "close"]
     assert not Path(f"{config.db_path}-wal").exists()
+
+
+async def test_main_survives_network_error_setting_group_menu(tmp_path):
+    """Сетевой сбой при установке меню команд не роняет старт: меню — подсказка, polling запускается."""
+    config = Config(bot_token=TOKEN, db_path=str(tmp_path / "menu.db"), log_file=str(tmp_path / "menu.log"))
+    polling = AsyncMock()
+    failing = AsyncMock(side_effect=TelegramNetworkError(GetMe(), "нет сети"))
+
+    with (
+        patch.object(bot_main, "setup_logger", return_value=LOGGER),
+        patch.object(Bot, "set_my_commands", failing),
+        patch.object(Bot, "delete_webhook", AsyncMock()),
+        patch.object(Dispatcher, "start_polling", polling),
+    ):
+        try:
+            await bot_main.main(config)
+        finally:
+            router._parent_router = None
+
+    polling.assert_awaited_once()
 
 
 def test_suspended_state_roundtrip_freezes_time(repo, engine):
@@ -355,15 +377,40 @@ def test_second_choice_returns_knockout(engine, session):
     assert engine.get_session(1, 100) is None
 
 
-def test_rolling_card_hides_result_and_offers_no_moves(engine, session):
+def test_rolling_card_buttons_are_safe_placeholders(engine, session):
     engine.choose(session, session.p1, MoveKind.ATTACK, Zone.TOP)
     engine.choose(session, session.p2, MoveKind.DEFEND, Zone.BOT)
 
     text = texts.render_battle(session)
     assert texts.ROLLING_TEXT in text
     markup = keyboards.battle_keyboard(session)
-    callbacks = [b.callback_data for row in markup.inline_keyboard for b in row if b.callback_data]
-    assert callbacks == []  # в фазе броска кнопок ходов нет
+    buttons = [button for row in markup.inline_keyboard for button in row]
+    # Telegram отклоняет inline-кнопку без callback_data («Text buttons are not allowed»)
+    assert all(button.callback_data for button in buttons)
+    # и это не кнопки хода: нажатие во время броска только отвечает подсказкой
+    for button in buttons:
+        RollCb.unpack(button.callback_data)  # чужой префикс бросил бы ValueError
+
+
+def test_every_inline_button_has_callback_data(engine):
+    """Inline-кнопка без callback_data — это 400 Bad Request от Telegram (найдено на стенде 06.12.2026)."""
+    rolling = engine.start_duel(chat_id=1, msg_id=100, p1_id=10, p1_name="Alice", p2_id=20, p2_name="Bob")
+    engine.choose(rolling, rolling.p1, MoveKind.ATTACK, Zone.TOP)
+    engine.choose(rolling, rolling.p2, MoveKind.DEFEND, Zone.BOT)
+
+    markups = [
+        keyboards.debug_keyboard(),
+        keyboards.invite_keyboard(),
+        keyboards.top_reset_keyboard(admin_id=42),
+        keyboards.tournament_end_keyboard(admin_id=42, tournament_id=7),
+        keyboards.battle_keyboard(
+            engine.start_duel(chat_id=2, msg_id=200, p1_id=30, p1_name="C", p2_id=40, p2_name="D")
+        ),
+        keyboards.battle_keyboard(rolling),
+    ]
+    for markup in markups:
+        for button in (button for row in markup.inline_keyboard for button in row):
+            assert button.callback_data, f"inline-кнопка «{button.text}» без callback_data"
 
 
 def test_choose_in_finished_duel_raises(engine, session):

@@ -9,7 +9,7 @@ from bot.domain.engine import DuelEngine
 from bot.domain.models import ChoiceResult, DuelPhase, DuelSession, Player
 from bot.services.duel_service import DuelService
 from bot.storage.base import BaseRepository
-from bot.telegram.callbacks import MoveCb, SurrenderCb
+from bot.telegram.callbacks import MoveCb, RollCb, SurrenderCb
 from bot.telegram.duel_cards import announce_outcome, refresh_card, show_final_notice
 from bot.telegram.rate_limiter import RateLimiter
 from bot.telegram.safe_api import safe_answer_callback, safe_reply
@@ -25,11 +25,13 @@ SLOW_HINT_SEC = 3.0
 ROLL_BASE_SEC = 1.5
 ROLL_MAX_SEC = 5.0
 ROLL_JITTER_SEC = 0.7
+# Ответ на нажатие кнопки-заглушки, пока раунд рассчитывается
+ROLLING_HINT = "🎲 Раунд уже рассчитывается…"
 
 # Ответ игроку на нажатие кнопки хода: (текст, показать как alert)
 _CHOICE_REPLIES: dict[ChoiceResult, tuple[str, bool]] = {
     ChoiceResult.ACCEPTED: ("Выбор принят! Ждем соперника.", False),
-    ChoiceResult.ROUND_RESOLVED: ("Выбор принят!", False),
+    ChoiceResult.ROUND_RESOLVED: ("Выбор принят! 🎲 Решается судьба раунда…", False),
     ChoiceResult.MUST_ATTACK: ("Сейчас твой ход АТАКОВАТЬ! Выбери один из ударов.", True),
     ChoiceResult.MUST_DEFEND: ("Сейчас твой ход ЗАЩИЩАТЬСЯ! Выбери один из блоков.", True),
     ChoiceResult.ALREADY_CHOSEN: ("Ты уже сделал ход! Ждем соперника.", False),
@@ -89,6 +91,12 @@ async def handle_surrender(cb: CallbackQuery, engine: DuelEngine, service: DuelS
     await announce_outcome(cb.message, outcome, service)
 
 
+@router.callback_query(RollCb.filter())
+async def handle_roll_click(cb: CallbackQuery):
+    """Кнопка-заглушка карточки броска: подсказка без правки карточки (9.9)."""
+    await safe_answer_callback(cb, ROLLING_HINT)
+
+
 @router.callback_query(MoveCb.filter())
 async def handle_move(
     cb: CallbackQuery, callback_data: MoveCb, engine: DuelEngine, service: DuelService, limiter: RateLimiter
@@ -98,7 +106,7 @@ async def handle_move(
         return
     session, player = found
     if session.phase is DuelPhase.ROLLING:
-        return await safe_answer_callback(cb, "🎲 Раунд уже рассчитывается…")
+        return await safe_answer_callback(cb, ROLLING_HINT)
 
     result, _ = engine.choose(session, player, callback_data.kind, callback_data.zone)
     reply, show_alert = _CHOICE_REPLIES[result]
@@ -112,19 +120,19 @@ async def handle_move(
         return
 
     if result is ChoiceResult.ROUND_RESOLVED:
-        return await _roll_and_show(cb.message, session, engine, service, limiter)
+        return await _resolve_after_pause(cb.message, session, engine, service, limiter)
 
     if not await refresh_card(cb.message, session):
         engine.drop_session(session.chat_id, session.message_id)
 
 
-async def _roll_and_show(
+async def _resolve_after_pause(
     message: Message, session: DuelSession, engine: DuelEngine, service: DuelService, limiter: RateLimiter
 ) -> None:
-    """Показывает «🎲», держит паузу и только затем считает раунд (9.9)."""
-    if not await refresh_card(message, session):
-        engine.drop_session(session.chat_id, session.message_id)
-        return
+    """Держит паузу «на обдумывание» и только затем считает раунд одной правкой (9.9).
+
+    Карточку до итога не правим: отдельная правка «🎲» схлопывала клавиатуру и заставляла чат прыгать.
+    """
     # Бот-соперник на стенде ходит мгновенно — искусственная пауза там не нужна
     is_bot_duel = any(p.id < 0 for p in (session.p1, session.p2))
     pause = 0.0 if is_bot_duel else roll_pause(limiter, message.chat.id)

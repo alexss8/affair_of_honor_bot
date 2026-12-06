@@ -28,6 +28,10 @@ class SurrenderCb(CallbackData, prefix="surrender"):
     pass
 
 
+class RollCb(CallbackData, prefix="roll"):
+    """Кнопка-заглушка карточки броска (9.9): нажатие только отвечает подсказкой, хода не делает."""
+
+
 class DebugAction(StrEnum):
     BOT_DUEL = "bot_duel"
     EVIL_NAME_DUEL = "evil_duel"
