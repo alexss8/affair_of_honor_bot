@@ -13,10 +13,10 @@ One module per topic: `common` (help/top/greeting), `invite` (invite and respons
 - Battle start (card + timer) is the shared `open_battle` in `duel_timer.py`, used by both "Accept" and the stand.
 
 ## Invites and supergroups with topics (Forums/Topics)
-- In `_resolve_target` (`bot/telegram/handlers/invite.py`), replies to the system topic-creation messages (`forum_topic_created`) are ignored.
-- Invites are supported via `Reply`, `@username` (from the `chat_users` cache), and `text_mention`, revoking an invite by the initiator (`revoke_`), and the `/cancel` command.
+- In `_invite_target` (`bot/telegram/handlers/invite.py`), replies to the system topic-creation messages (`forum_topic_created`) are ignored.
+- The only way to name the opponent is a **Reply** to their message: the bot never resolves people by `@username`, mentions, or a member cache. The invite card shows the challenger's nick and the constant `texts.INVITE_TARGET` («соперник») — no Telegram name reaches the card. Revoking an invite by the initiator (`revoke_`) and `/cancel` remain.
 - A player has at most one open invite per chat: `engine.reserve_invite` reserves the invite synchronously before sending the card (two simultaneous `/duel` produce one card), `create_invite` removes the reservation, and `release_invite_reservation` removes it on a failed send.
-- One battle per chat (9.4): `engine.get_chat_session(chat_id)` is a synchronous check. `/duel` and "Accept" refuse with `texts.render_chat_busy`/`render_chat_busy_alert` while a battle runs (the invite stays open); the debug stand re-checks right before `start_duel`, after its awaited sends. `start_duel` stays low-level, so tests may start several battles per chat. On restart `engine.restore` keeps one battle per chat and finishes the extra ones without rating; `lifecycle` marks their cards interrupted.
+- One battle per chat (9.4): `engine.get_chat_session(chat_id)` is a synchronous check. `/duel` and "Accept" refuse with `texts.render_chat_busy`/`render_chat_busy_alert` while a battle runs (the invite stays open); the debug stand re-checks right before `start_duel`, after its awaited sends. `start_duel` stays low-level, so tests may start several battles per chat. A restart restores nothing: `lifecycle` interrupts live battles and invites and marks their cards interrupted.
 
 ## Monitoring (`/status`)
 - The hidden `/status` command works strictly in private messages for `ADMIN_ID`.

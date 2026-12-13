@@ -99,11 +99,16 @@ def make_invite(
     engine: DuelEngine,
     msg_id: int = 500,
     chat_id: int = CHAT_ID,
-    challenger: tuple[int, str] = (10, "@alice"),
-    target: tuple[int, str] = (20, "@bob"),
+    challenger: tuple[int, str] = (10, "Alice"),
+    target_id: int = 20,
+    target_nick: str | None = "Bob",
     now: float | None = None,
 ) -> DuelInvite:
-    return engine.create_invite(chat_id, msg_id, challenger[0], challenger[1], target[0], target[1], now=now)
+    """An invite ready for "Accept": target's nick is already set unless target_nick is None."""
+    invite = engine.create_invite(chat_id, msg_id, challenger[0], challenger[1], target_id, now=now)
+    if target_nick is not None:
+        engine.take_nick(invite, target_nick)
+    return invite
 
 
 def make_callback_update(update_id: int, user: User, data: str, msg_id: int = 500, chat_id: int = CHAT_ID) -> Update:

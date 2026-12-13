@@ -46,13 +46,16 @@ class Player:
 
 @dataclass
 class DuelInvite:
+    """Вызов. Telegram ID соперника живёт только в памяти процесса; на диск не пишутся."""
+
     chat_id: int
     message_id: int
     challenger_id: int
-    challenger_name: str
+    challenger_name: str  # ник вызывающего
     target_id: int
-    target_name: str
     expires_at: float
+    target_name: str | None = None  # ник соперника; None, пока он не назвал его после «Принять»
+    awaiting_nick: bool = False  # соперник принял вызов, и его следующее сообщение в чате — это ник
 
     def is_expired(self, now: float) -> bool:
         return now >= self.expires_at

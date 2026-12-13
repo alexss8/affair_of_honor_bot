@@ -14,7 +14,7 @@ from bot.telegram.ui import keyboards, texts
 
 
 def card_message(bot: Bot, chat_id: int, message_id: int) -> Message:
-    """Message для правки карточки, когда известны только chat_id и message_id (после рестарта)."""
+    """Message для правки карточки, когда известны только chat_id и message_id (ник соперника пришёл не ответом)."""
     chat = Chat(id=chat_id, type="supergroup")
     return Message(message_id=message_id, date=datetime.datetime.now(), chat=chat).as_(bot)
 

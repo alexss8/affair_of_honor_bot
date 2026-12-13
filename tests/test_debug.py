@@ -190,7 +190,7 @@ async def test_second_bot_duel_is_refused_while_busy(stand):
 
 
 async def test_incoming_clicks_and_messages_are_logged(stand, caplog):
-    """В логе стенда видно, что пришло: какую кнопку нажали и кто, — в том числе чужие нажатия."""
+    """В логе стенда видно, что пришло: какую кнопку нажали и какой текст, — в том числе чужие нажатия."""
     dp, bot, _, _ = stand
     caplog.set_level(logging.INFO, logger="duel_bot")
 
@@ -200,10 +200,13 @@ async def test_incoming_clicks_and_messages_are_logged(stand, caplog):
 
     incoming = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Входящее")]
     assert incoming == [
-        f"Входящее: нажатие {DEFEND_BOT} от {ALICE.id}",
-        f"Входящее: нажатие {ATTACK_TOP} от {BOB.id}",
-        f"Входящее: сообщение «/debug» от {ALICE.id}",
+        f"Входящее: нажатие {DEFEND_BOT}",
+        f"Входящее: нажатие {ATTACK_TOP}",
+        "Входящее: сообщение «/debug»",
     ]
+    # В логе не должно остаться идентификаторов игроков: только то, что нажали и написали.
+    assert str(ALICE.id) not in "\n".join(incoming)
+    assert str(BOB.id) not in "\n".join(incoming)
 
 
 async def test_flood_button_while_paused_answers_at_once_without_new_pause(stand):

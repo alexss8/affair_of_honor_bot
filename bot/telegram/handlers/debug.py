@@ -20,7 +20,6 @@ from bot.config import Config
 from bot.domain.engine import DuelEngine
 from bot.domain.models import MoveKind, Zone
 from bot.services.duel_service import DuelService
-from bot.storage.base import BaseRepository
 from bot.telegram.callbacks import DebugAction, DebugCb, MoveCb
 from bot.telegram.duel_timer import open_battle
 from bot.telegram.handlers.battle import SLOW_HINT_SEC
@@ -28,10 +27,9 @@ from bot.telegram.middlewares import Handler, log_context_middleware
 from bot.telegram.rate_limiter import RateLimiter
 from bot.telegram.safe_api import safe_answer, safe_answer_callback, safe_edit_text
 from bot.telegram.ui import keyboards, texts
-from bot.telegram.user_names import resolve_display_name
 
-# Настоящие Telegram ID положительны — с живым игроком бот-соперник не совпадёт.
-# У каждого соперника свой ID: статистика считается по ID, общий склеил бы их в топе в одну строку.
+# Соперники стенда — вымышленные бойцы: у каждого свой ID, чтобы их строки в топе не склеились.
+# Настоящие Telegram ID в бою и рейтинге не участвуют: там только ники.
 BOT_OPPONENT_ID = -1
 EVIL_OPPONENT_ID = -2
 _OPPONENTS = {
@@ -40,6 +38,9 @@ _OPPONENTS = {
 }
 _OPPONENT_IDS = frozenset(opponent_id for opponent_id, _ in _OPPONENTS.values())
 FLOOD_RETRY_SEC = 30
+
+# Подпись игрока на стенде, если он ещё не называл ник в этом чате
+DEBUG_PLAYER_NICK = "Тестовый игрок"
 
 
 INCOMING_PREVIEW_LEN = 80
@@ -59,8 +60,7 @@ async def log_incoming_middleware(handler: Handler, event: TelegramObject, data:
     else:
         text = " ".join((getattr(event, "text", None) or "").split())
         what = f"сообщение «{text[:INCOMING_PREVIEW_LEN]}»"
-    user = getattr(event, "from_user", None)
-    logger.info("Входящее: %s от %s", what, user.id if user else "-")
+    logger.info("Входящее: %s", what)
     return await handler(event, data)
 
 
@@ -85,7 +85,6 @@ async def handle_bot_duel(
     engine: DuelEngine,
     service: DuelService,
     config: Config,
-    repo: BaseRepository,
 ):
     chat_id = cb.message.chat.id
     busy = engine.get_chat_session(chat_id)
@@ -96,7 +95,7 @@ async def handle_bot_duel(
     if card is None:
         return
     opponent_id, opponent_name = _OPPONENTS[callback_data.action]
-    display_name = await resolve_display_name(cb.bot, repo, chat_id, cb.from_user)
+    player_nick = engine.nick_for(chat_id, cb.from_user.id) or DEBUG_PLAYER_NICK
     # За время await чат мог занять другой бой: проверяем синхронно прямо перед стартом.
     busy = engine.get_chat_session(chat_id)
     if busy is not None:
@@ -105,7 +104,7 @@ async def handle_bot_duel(
         chat_id,
         card.message_id,
         cb.from_user.id,
-        display_name,
+        player_nick,
         opponent_id,
         opponent_name,
     )

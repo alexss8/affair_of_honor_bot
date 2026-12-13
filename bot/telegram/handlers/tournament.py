@@ -13,7 +13,6 @@ from bot.telegram.callbacks import ConfirmAction, TournamentEndCb
 from bot.telegram.permissions import is_chat_admin
 from bot.telegram.safe_api import safe_answer, safe_answer_callback, safe_edit_text, safe_reply
 from bot.telegram.ui import keyboards, texts
-from bot.telegram.user_names import resolve_display_name
 
 router = Router(name="tournament")
 router.message.filter(F.chat.type.in_({"group", "supergroup"}))
@@ -34,9 +33,8 @@ async def cmd_tournament_start(
         active = repo.get_active_tournament(chat_id)
         await safe_reply(message, texts.render_tournament_already_open(active.title if active else title))
         return
-    display_name = await resolve_display_name(bot, repo, chat_id, message.from_user)
-    logger.info("Открыт турнир #%s «%s» админом %s", tournament.tournament_id, tournament.title, message.from_user.id)
-    await safe_answer(message, texts.render_tournament_started(tournament.title, display_name))
+    logger.info("Открыт турнир #%s «%s»", tournament.tournament_id, tournament.title)
+    await safe_answer(message, texts.render_tournament_started(tournament.title, None))
 
 
 @router.message(Command("tend"))
@@ -85,7 +83,7 @@ async def on_tournament_end(
         return
     tournament = repo.end_tournament(chat_id)
     await safe_answer_callback(cb)
-    logger.info("Закрыт турнир #%s «%s» админом %s", tournament.tournament_id, tournament.title, cb.from_user.id)
+    logger.info("Закрыт турнир #%s «%s»", tournament.tournament_id, tournament.title)
     standings = repo.get_tournament_standings(tournament.tournament_id, config.top_limit)
     await safe_edit_text(cb.message, texts.render_tournament_table(tournament.title, standings, final=True))
 

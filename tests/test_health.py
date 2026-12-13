@@ -10,10 +10,8 @@ from helpers import build_dispatcher
 
 from bot.config import Config
 from bot.domain.engine import DuelEngine
-from bot.domain.models import Player
 from bot.logger import is_error_line, make_formatter
 from bot.services import system_metrics
-from bot.storage.queued_repo import QueuedRepository
 from bot.storage.sqlite_repo import SQLiteRepository
 from bot.telegram.handlers import router
 
@@ -48,10 +46,9 @@ def health_env(tmp_path):
     log_file = tmp_path / "health_bot.log"
     _write_real_log(log_file)
 
-    sqlite_repo = SQLiteRepository(str(db_file))
-    logger = logging.getLogger("health_test")
-    repo = QueuedRepository(target_repo=sqlite_repo, logger=logger)
+    repo = SQLiteRepository(str(db_file))
     repo.init()
+    logger = logging.getLogger("health_test")
 
     config = Config(
         bot_token="123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11",
@@ -101,19 +98,17 @@ async def test_status_uptime_counts_from_bot_start(health_env):
 
 def test_repository_health_stats(health_env):
     _, _, repo, _ = health_env
-    repo.record_duel(-1001, Player(1, "A", 5), Player(2, "B", 0))
-    repo.save_user(-1001, 1, "alice", "Alice")
+    repo.record_duel(-1001, "Алиса", "Боб")
 
     stats = repo.get_health_stats()
-    assert stats["total_duels"] == 1
-    assert stats["today_duels"] == 1
-    assert stats["queue_size"] == 1
+    assert stats["players"] == 2
+    assert stats["duels"] == 1
     assert stats["db_size_kb"] > 0
 
 
 async def test_status_command_access_and_output(health_env):
     dp, bot, repo, _ = health_env
-    repo.record_duel(-1001, Player(1, "A", 5), Player(2, "B", 0))
+    repo.record_duel(-1001, "Алиса", "Боб")
 
     # 1. Чужой пользователь в личке -> игнор
     await dp.feed_update(bot, make_status_update(1, user_id=123, chat_type="private"))
@@ -130,6 +125,7 @@ async def test_status_command_access_and_output(health_env):
     assert "СТАТУС БОТА: ОК" in sent_text
     assert "Память процесса (ОЗУ):" in sent_text
     assert "Место на диске (БД + логи):" in sent_text
-    assert "Всего дуэлей сыграно: <b>1</b>" in sent_text
+    assert "Игроков в рейтинге: <b>2</b>" in sent_text
+    assert "Боёв учтено: <b>1</b>" in sent_text
     assert "Записей ERROR: <b>1</b>" in sent_text
     assert "Test boom" in sent_text

@@ -100,6 +100,48 @@ def _v5_user_tags(conn: sqlite3.Connection) -> None:
     conn.execute("ALTER TABLE chat_users ADD COLUMN tag_checked_at REAL")
 
 
+def _v6_nicknames_only(conn: sqlite3.Connection) -> None:
+    """Рейтинг хранится по нику: в базе не остаётся ни Telegram ID, ни @username, ни имён (9.10).
+
+    `stats` и `tournament_ratings` пересобираются с ключом по нику, остальные таблицы удаляются:
+    кэш участников (`chat_users`), история боёв по ID (`duels_history`) и снимок боёв на время
+    рестарта (`suspended_*`) — боям больше не нужно переживать перезапуск.
+
+    Строки без ника отбрасываются: сопоставить их с игроком нечем. Одинаковые ники в одной
+    таблице складываются (победы и поражения суммируются, рейтинг — максимум, `rating_seq` — минимум):
+    ключ таблицы требует одной строки на ник.
+    """
+    conn.execute(
+        "CREATE TABLE stats_by_nick ("
+        "chat_id INTEGER NOT NULL, nickname TEXT NOT NULL, wins INTEGER DEFAULT 0, losses INTEGER DEFAULT 0, "
+        "PRIMARY KEY (chat_id, nickname))"
+    )
+    conn.execute(
+        "INSERT INTO stats_by_nick (chat_id, nickname, wins, losses) "
+        "SELECT chat_id, nickname, SUM(wins), SUM(losses) FROM stats "
+        "WHERE nickname IS NOT NULL AND nickname <> '' GROUP BY chat_id, nickname"
+    )
+    conn.execute("DROP TABLE stats")
+    conn.execute("ALTER TABLE stats_by_nick RENAME TO stats")
+
+    conn.execute(
+        "CREATE TABLE tournament_ratings_by_nick ("
+        "tournament_id INTEGER NOT NULL, nickname TEXT NOT NULL, rating INTEGER NOT NULL, "
+        "wins INTEGER DEFAULT 0, losses INTEGER DEFAULT 0, rating_seq INTEGER NOT NULL DEFAULT 0, "
+        "PRIMARY KEY (tournament_id, nickname))"
+    )
+    conn.execute(
+        "INSERT INTO tournament_ratings_by_nick (tournament_id, nickname, rating, wins, losses, rating_seq) "
+        "SELECT tournament_id, nickname, MAX(rating), SUM(wins), SUM(losses), MIN(rating_seq) "
+        "FROM tournament_ratings WHERE nickname IS NOT NULL AND nickname <> '' GROUP BY tournament_id, nickname"
+    )
+    conn.execute("DROP TABLE tournament_ratings")
+    conn.execute("ALTER TABLE tournament_ratings_by_nick RENAME TO tournament_ratings")
+
+    for table in ("duels_history", "chat_users", "suspended_duels", "suspended_invites"):
+        conn.execute(f"DROP TABLE IF EXISTS {table}")
+
+
 # Индекс + 1 = номер версия схемы.
 MIGRATIONS: tuple[Callable[[sqlite3.Connection], None], ...] = (
     _v1_base_schema,
@@ -107,6 +149,7 @@ MIGRATIONS: tuple[Callable[[sqlite3.Connection], None], ...] = (
     _v3_unescape_names,
     _v4_tournaments,
     _v5_user_tags,
+    _v6_nicknames_only,
 )
 SCHEMA_VERSION = len(MIGRATIONS)
 

@@ -12,7 +12,6 @@ from bot.domain.engine import DuelEngine
 from bot.logger import setup_logger
 from bot.services.alert_throttle import AlertThrottle
 from bot.services.duel_service import DuelService
-from bot.storage.queued_repo import QueuedRepository
 from bot.storage.sqlite_repo import SQLiteRepository
 from bot.telegram.handlers import include_handlers
 from bot.telegram.handlers.errors import ERROR_NOTICE_COOLDOWN_SEC
@@ -35,7 +34,7 @@ async def _set_group_menu(bot: Bot, top_limit: int, logger: logging.Logger) -> N
     Сетевой сбой при установке меню не должен останавливать бота: без меню бой работает, без polling — нет.
     """
     commands = [
-        BotCommand(command="duel", description="Вызвать на дуэль (@ник или Reply)"),
+        BotCommand(command="duel", description="Вызвать на дуэль: /duel Мой Ник — в ответ на сообщение"),
         BotCommand(command="cancel", description="Отменить свою зависшую дуэль"),
         BotCommand(command="top", description=f"Топ-{top_limit} дуэлянтов чата"),
         BotCommand(command="ttop", description="Таблица текущего турнира"),
@@ -67,9 +66,8 @@ async def main(config: Config) -> None:
     logger = setup_logger(config.log_file)
 
     sqlite_repo = SQLiteRepository(config.db_path)
-    repo = QueuedRepository(target_repo=sqlite_repo, logger=logger)
+    repo = sqlite_repo
     schema_version = repo.init()
-    repo.start_worker()
 
     engine = DuelEngine(logger=logger, default_hp=config.default_hp, invite_ttl_sec=config.invite_ttl_sec)
     service = DuelService(repo=repo, logger=logger)
@@ -99,8 +97,7 @@ async def main(config: Config) -> None:
         )
         await dp.start_polling(bot)
     finally:
-        logger.info("Остановка бота, дописываем фоновую очередь...")
-        await repo.stop_worker()
+        logger.info("Остановка бота...")
         repo.close()
         await bot.session.close()
 

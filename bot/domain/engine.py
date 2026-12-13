@@ -33,6 +33,17 @@ class DuelEngine:
         self.invites: dict[tuple[int, int], DuelInvite] = {}
         # (chat_id, challenger_id) игроков, чья карточка вызова отправляется: вызов уже считается открытым
         self._reserved_invites: set[tuple[int, int]] = set()
+        # Ники, названные игроками: живут только в памяти процесса (до перезапуска).
+        self.nicknames: dict[tuple[int, int], str] = {}
+
+    # ---------- Ники ----------
+
+    def remember_nick(self, chat_id: int, user_id: int, nick: str) -> None:
+        """Запоминает ник игрока до перезапуска: в следующий раз его не придётся вводить."""
+        self.nicknames[(chat_id, user_id)] = nick
+
+    def nick_for(self, chat_id: int, user_id: int) -> str | None:
+        return self.nicknames.get((chat_id, user_id))
 
     # ---------- Приглашения ----------
 
@@ -65,9 +76,9 @@ class DuelEngine:
         challenger_id: int,
         challenger_name: str,
         target_id: int,
-        target_name: str,
         now: float | None = None,
     ) -> DuelInvite:
+        """Создаёт вызов по нику вызывающего; ник соперника появится после «Принять» (take_nick)."""
         now = time.time() if now is None else now
         self.release_invite_reservation(chat_id, challenger_id)
         invite = DuelInvite(
@@ -76,11 +87,16 @@ class DuelEngine:
             challenger_id=challenger_id,
             challenger_name=challenger_name,
             target_id=target_id,
-            target_name=target_name,
             expires_at=now + self.invite_ttl_sec,
         )
         self.invites[(chat_id, message_id)] = invite
         return invite
+
+    @staticmethod
+    def take_nick(invite: DuelInvite, nick: str) -> None:
+        """Соперник назвал ник: вызов больше не ждёт ввода и готов к бою (accept_invite)."""
+        invite.target_name = nick
+        invite.awaiting_nick = False
 
     def get_invite(self, chat_id: int, message_id: int) -> DuelInvite | None:
         return self.invites.get((chat_id, message_id))
@@ -90,16 +106,18 @@ class DuelEngine:
         return self.invites.pop((invite.chat_id, invite.message_id), None) is not None
 
     def accept_invite(self, invite: DuelInvite) -> DuelSession | None:
-        """Принимает приглашение и начинает бой в том же сообщении.
+        """Начинает бой в сообщении вызова.
 
         В чате идёт только один бой: если в нём уже сражаются, приглашение не принимается.
 
         Returns:
-            Сессию или None, если приглашение уже закрыто или в чате идёт другой бой.
+            Сессию или None, если вызов уже снят, в чате идёт другой бой или соперник ещё не назвал ник.
         """
         if self.get_invite(invite.chat_id, invite.message_id) is not invite:
             return None
         if self.get_chat_session(invite.chat_id) is not None:
+            return None
+        if invite.target_name is None:
             return None
         self.close_invite(invite)
         return self.start_duel(
@@ -136,7 +154,7 @@ class DuelEngine:
             last_log=START_LOG,
         )
         self.sessions[(chat_id, msg_id)] = session
-        self.logger.info("Начата дуэль в чате %s: %s (%s) vs %s (%s)", chat_id, p1.name, p1.id, p2.name, p2.id)
+        self.logger.info("Начата дуэль: %s vs %s", p1.name, p2.name)
         return session
 
     def drop_session(self, chat_id: int, msg_id: int) -> DuelSession | None:
@@ -149,9 +167,10 @@ class DuelEngine:
     def cancel_user_duel(self, chat_id: int, user_id: int) -> DuelSession | None:
         """Находит активную дуэль игрока в чате и аннулирует её без записи в рейтинг."""
         for session in list(self.sessions.values()):
-            if session.chat_id == chat_id and session.get_player(user_id) is not None:
+            player = session.get_player(user_id)
+            if session.chat_id == chat_id and player is not None:
                 self._finish(session)
-                self.logger.info("Дуэль в чате %s (msg %s) отменена игроком %s", chat_id, session.message_id, user_id)
+                self.logger.info("Дуэль отменена игроком %s", player.name)
                 return session
         return None
 
@@ -159,7 +178,7 @@ class DuelEngine:
         """Снимает все бои и приглашения без записи в рейтинг (остановка бота).
 
         Returns:
-            Снятые сессии и приглашения — их сохраняют для восстановления и помечают карточки.
+            Снятые сессии и приглашения — их карточки помечают прерванными.
         """
         sessions = list(self.sessions.values())
         invites = list(self.invites.values())
@@ -169,43 +188,6 @@ class DuelEngine:
         if sessions or invites:
             self.logger.info("Прервано при остановке: боёв %s, вызовов %s", len(sessions), len(invites))
         return sessions, invites
-
-    def restore(
-        self, sessions: list[DuelSession], invites: list[DuelInvite]
-    ) -> tuple[list[DuelSession], list[DuelSession]]:
-        """Возвращает в игру бои и вызовы, сохранённые при остановке бота.
-
-        В чате остаётся не больше одного боя: лишние (снимок старой версии, разрешавшей несколько боёв
-        в чате) завершаются без рейтинга. Если в снимке оба игрока уже выбрали ход (так сохраняла версия
-        с фазой броска), раунд переигрывается.
-
-        Returns:
-            (бои, оставленные в игре; бои, отброшенные как второй и последующие в своём чате).
-        """
-        restored: list[DuelSession] = []
-        dropped: list[DuelSession] = []
-        busy_chats: set[int] = set()
-        for session in sessions:
-            if session.chat_id in busy_chats:
-                session.phase = DuelPhase.FINISHED
-                dropped.append(session)
-                continue
-            busy_chats.add(session.chat_id)
-            if session.p1.choice is not None and session.p2.choice is not None:
-                session.p1.choice = session.p2.choice = None
-            session.phase = DuelPhase.CHOOSING
-            self.sessions[(session.chat_id, session.message_id)] = session
-            restored.append(session)
-        for invite in invites:
-            self.invites[(invite.chat_id, invite.message_id)] = invite
-        if restored or dropped or invites:
-            self.logger.info(
-                "Восстановлено после рестарта: боёв %s, вызовов %s, отброшено лишних боёв %s",
-                len(restored),
-                len(invites),
-                len(dropped),
-            )
-        return restored, dropped
 
     def _finish(self, session: DuelSession) -> None:
         session.phase = DuelPhase.FINISHED

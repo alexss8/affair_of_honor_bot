@@ -31,7 +31,6 @@ from helpers import (
 import bot.__main__ as bot_main
 from bot.config import Config
 from bot.domain.engine import DuelEngine
-from bot.domain.models import Player
 from bot.storage.sqlite_repo import SQLiteRepository
 from bot.telegram.callbacks import ConfirmAction, TopResetCb
 from bot.telegram.handlers import debug, router
@@ -59,7 +58,7 @@ def env(tmp_path):
     repo = SQLiteRepository(str(tmp_path / "reset.db"))
     repo.init()
     for chat in (CHAT_ID, OTHER_CHAT):
-        repo.record_duel(chat, Player(BOB.id, "Bob", 1), Player(TROLL.id, "Troll", 0))
+        repo.record_duel(chat, "Bob", "Troll")
     logger = logging.getLogger("top_reset")
     config = Config(bot_token=TOKEN, admin_id=OWNER_ID)
     engine = DuelEngine(logger=logger, default_hp=config.default_hp)
@@ -114,7 +113,7 @@ async def test_group_admin_resets_top_after_confirm(env):
 
     assert repo.get_top(CHAT_ID) == []
     assert len(repo.get_top(OTHER_CHAT)) == 2
-    assert mock_edit.call_args.kwargs["text"] == texts.render_top_reset_done("Alice")
+    assert mock_edit.call_args.kwargs["text"] == texts.render_top_reset_done(None)
     assert mock_edit.call_args.kwargs["reply_markup"] is None
 
 

@@ -1,8 +1,7 @@
-"""Любые символы из Telegram (имена, реплики) сохраняются в SQLite и читаются без искажений."""
+"""Любые символы из Telegram (ники игроков, названия турниров) сохраняются в SQLite и читаются без искажений."""
 
 import pytest
 
-from bot.domain.models import DuelInvite, DuelSession, Player
 from bot.storage.sqlite_repo import SQLiteRepository
 
 CHAT = -1001
@@ -30,36 +29,28 @@ def repo(tmp_path):
     r = SQLiteRepository(str(tmp_path / "unicode.db"))
     r.init()
     yield r
-    r._conn.close()
+    r.close()
 
 
 @pytest.mark.parametrize("name, stored", CASES)
 def test_rating_keeps_any_name(repo, name, stored):
-    repo.record_duel(CHAT, Player(1, name, 1), Player(2, "@bob", 0))
+    repo.record_duel(CHAT, name, "@bob")
 
     assert [s.nickname for s in repo.get_top(CHAT, 10)] == [stored, "@bob"]
 
 
 @pytest.mark.parametrize("name, stored", CASES)
-def test_suspended_duel_keeps_any_name(repo, name, stored):
-    session = DuelSession(
-        chat_id=CHAT, message_id=500, p1=Player(1, name, 3), p2=Player(2, "@bob", 2), attacker_id=1, max_hp=5
-    )
-    session.last_log = f"🩸 {name} бьёт сверху"
-    invite = DuelInvite(CHAT, 501, 1, name, 2, "@bob", expires_at=100.0)
+def test_tournament_keeps_any_name(repo, name, stored):
+    tournament = repo.start_tournament(CHAT, name)
 
-    repo.save_suspended([session], [invite], now=0.0)
-    sessions, invites = repo.pop_suspended(now=0.0)
-
-    assert sessions[0].p1.name == stored
-    assert sessions[0].last_log == f"🩸 {stored} бьёт сверху"
-    assert invites[0].challenger_name == stored
+    assert tournament.title == stored
+    repo.record_tournament_duel(CHAT, name, "@bob")
+    assert [s.nickname for s in repo.get_tournament_standings(tournament.tournament_id)] == [stored, "@bob"]
 
 
-def test_user_cache_batch_survives_broken_name(repo):
-    users = [(CHAT, i, None, name) for i, name in enumerate([*VALID_NAMES, BROKEN_NAME], start=1)]
+def test_broken_name_does_not_break_the_write(repo):
+    """Одиночный суррогат заменяется на «�» — запись проходит, а не падает с UnicodeEncodeError."""
+    repo.record_duel(CHAT, BROKEN_NAME, "@bob")
 
-    repo.save_users_batch(users)
-
-    rows = repo._conn.execute("SELECT first_name FROM chat_users WHERE chat_id = ? ORDER BY user_id", (CHAT,))
-    assert [r[0] for r in rows] == [*VALID_NAMES, BROKEN_STORED]
+    rows = repo._conn.execute("SELECT nickname FROM stats WHERE chat_id = ? ORDER BY nickname", (CHAT,)).fetchall()
+    assert sorted(r[0] for r in rows) == sorted([BROKEN_STORED, "@bob"])

@@ -15,19 +15,7 @@ from bot.domain.rating import START_RATING
 from bot.services.duel_service import FinishedDuel
 
 FALLBACK_NICK = "Дуэлянт"
-
-
-def display_name(first_name: str | None, custom_title: str | None = None) -> str:
-    """Отображаемое имя игрока: тег (custom_title) → first_name → «Дуэлянт» (сырое).
-
-    Тег есть только у админов/владельца группы (9.2). Сырое имя экранируется лишь при вставке в HTML.
-    """
-    return custom_title or first_name or FALLBACK_NICK
-
-
-def mention_name(username: str | None, first_name: str | None) -> str:
-    """Имя для карточки вызова: @username → first_name (кликабельное упоминание только там; сырое)."""
-    return f"@{username}" if username else (first_name or FALLBACK_NICK)
+INVITE_TARGET = "соперник"  # подпись того, кого вызвали: Telegram-имя в карточку не попадает
 
 
 NAME_MAX = 24  # длиннее имя в подписях карточек и кнопках не показываем (= потолок псевдонима, 7.3)
@@ -55,7 +43,46 @@ def render_invite(p1_name: str, p2_name: str) -> str:
 
 
 INVITE_EXPIRED = "⌛ Вызов на дуэль истёк — соперник не ответил вовремя."
+INVITE_ACCEPTED = "\n\n✅ Вызов принят: соперник вводит свой ник в чате."
 CHAT_BUSY_TAIL = " — подожди, договорись с ребятами."
+
+
+def render_invite_waiting_nick(invite: DuelInvite) -> str:
+    """Карточка вызова, который приняли и ждут ник соперника."""
+    return render_invite(invite.challenger_name, INVITE_TARGET) + INVITE_ACCEPTED
+
+
+def render_ask_nick() -> str:
+    """Просьба назвать свой ник после «Принять»: в рейтинг пойдёт только придуманный ник."""
+    return "🎭 Ты принял вызов — назови свой ник одним сообщением: он пойдёт в рейтинг. Не пиши настоящее имя."
+
+
+def render_nick_rejected(nick_max: int) -> str:
+    return (
+        f"Ник не подошёл: нужно от 1 до {nick_max} символов, одним словом — без пробелов, "
+        "без «@» и без «/» в начале. Придумай другой и отправь ещё раз."
+    )
+
+
+def render_duel_usage() -> str:
+    """Как вызвать на дуэль: ответ на сообщение соперника плюс ник вызывающего."""
+    return (
+        "Укажи соперника: ответь (Reply) на его сообщение командой <code>/duel ТвойНик</code>.\n"
+        "<i>Ник придумай сам — одним словом, без пробелов. Он пойдёт в рейтинг, настоящее имя писать не нужно.</i>"
+    )
+
+
+def render_nick_needed(nick_max: int) -> str:
+    return (
+        f"Придумай ник и повтори: <code>/duel ТвойНик</code> — до {nick_max} символов, одним словом, без «@». "
+        "Команда должна быть ответом на сообщение соперника."
+    )
+
+
+NICK_TAKEN_BY_OPPONENT = "Этот ник уже у соперника — выбери другой."
+NICK_IS_OPPONENT = "Это ник соперника — придумай свой."
+NICK_ALREADY_ACCEPTED = "Ты уже принял вызов — напиши свой ник одним сообщением."
+NO_OPEN_INVITE = "Этот вызов больше не действителен. Брось новый: /duel"
 
 
 def render_chat_busy(session: DuelSession) -> str:
@@ -76,7 +103,7 @@ def render_paused(session: DuelSession) -> str:
 
 
 def render_invite_paused(invite: DuelInvite) -> str:
-    return render_invite(invite.challenger_name, invite.target_name) + _PAUSE_NOTE.format(what="вызов")
+    return render_invite(invite.challenger_name, INVITE_TARGET) + _PAUSE_NOTE.format(what="вызов")
 
 
 def render_cancelled(session: DuelSession, canceler_name: str) -> str:
@@ -95,7 +122,7 @@ def render_interrupted(session: DuelSession) -> str:
 
 def render_invite_interrupted(invite: DuelInvite) -> str:
     return (
-        f"⚠️ Вызов {_name(invite.challenger_name)} → {_name(invite.target_name)} снят: бот перезапускался. "
+        f"⚠️ Вызов {_name(invite.challenger_name)} → {_name(INVITE_TARGET)} снят: бот перезапускался. "
         "Брось вызов заново: /duel"
     )
 
@@ -150,15 +177,16 @@ def render_lives(session: DuelSession) -> str:
 
 
 def render_victory(
-    duel_id: int,
+    duel_no: int | None,
     session: DuelSession,
     winner: Player,
     reason: str,
     icon: str = "🏆",
     rating_line: str = "",
 ) -> str:
+    title = f"{icon} <b>ДУЭЛЬ ОКОНЧЕНА!</b>" if duel_no is None else f"{icon} <b>ДУЭЛЬ #{duel_no} ОКОНЧЕНА!</b>"
     return (
-        f"{icon} <b>ДУЭЛЬ #{duel_id} ОКОНЧЕНА!</b>\n\n"
+        f"{title}\n\n"
         f"<i>{_h(reason)}</i>\n\n"
         f"{render_lives(session)}\n\n"
         f"Победитель: <b>{_name(winner.name)}</b> (+1 в рейтинг)\n"
@@ -199,7 +227,7 @@ def render_outcome(finished: FinishedDuel) -> str:
         reason, icon = outcome.session.last_log, "🏆"
     change = finished.rating_change
     rating_line = render_rating_change(change, winner, loser) if change else ""
-    return render_victory(finished.duel_id, outcome.session, winner, reason, icon=icon, rating_line=rating_line)
+    return render_victory(finished.duel_no, outcome.session, winner, reason, icon=icon, rating_line=rating_line)
 
 
 DEBUG_MENU = (
@@ -227,8 +255,9 @@ TOP_RESET_CONFIRM = (
 TOP_RESET_CANCELLED = "↩️ Сброс топа отменён."
 
 
-def render_top_reset_done(admin_name: str) -> str:
-    return f"🧹 <b>Топ обнулён</b> админом {_name(admin_name)}. Ристалище ждёт новых героев! ⚔️"
+def render_top_reset_done(admin_name: str | None) -> str:
+    by = f" админом {_name(admin_name)}" if admin_name else ""
+    return f"🧹 <b>Топ обнулён</b>{by}. Ристалище ждёт новых героев! ⚔️"
 
 
 TOURNAMENT_TITLE_MAX = 40
@@ -238,10 +267,11 @@ TOURNAMENT_END_CANCELLED = "↩️ Турнир продолжается."
 TOURNAMENT_ALREADY_CLOSED = "🏁 Этот турнир уже закрыт."
 
 
-def render_tournament_started(title: str, admin_name: str) -> str:
+def render_tournament_started(title: str, admin_name: str | None) -> str:
+    by = f"админ {_name(admin_name)}" if admin_name else "админ группы"
     return (
         f"🏟 <b>Турнир «{_h(title)}» открыт!</b>\n"
-        f"Открыл админ {_name(admin_name)}.\n\n"
+        f"Открыл {by}.\n\n"
         "<b>Правила:</b>\n"
         "• Каждая дуэль в чате идёт и в общий топ, и в таблицу турнира.\n"
         f"• У всех на старте {START_RATING} очков.\n"
@@ -323,12 +353,14 @@ def format_duration(seconds: float) -> str:
     return f"{total} {plural(total, 'секунда', 'секунды', 'секунд')}"
 
 
-def render_help(default_hp: int, top_limit: int, duel_timeout_sec: float) -> str:
+def render_help(default_hp: int, top_limit: int, duel_timeout_sec: float, nick_max: int = NAME_MAX) -> str:
     return (
         "⚔️ <b>ДУЭЛЬНЫЙ БОТ — ПРАВИЛА И КОМАНДЫ</b>\n\n"
         "<b>Как начать бой:</b>\n"
-        "• Напишите <code>/duel @ник</code> (выбрав соперника из списка)\n"
-        "• Или ответьте (Reply) на любое сообщение соперника командой /duel\n\n"
+        "• Ответьте (Reply) на сообщение соперника командой <code>/duel ТвойНик</code> — "
+        "ник придумайте сами, он пойдёт в рейтинг.\n"
+        "• Соперник жмёт «Принять» и тоже называет свой ник одним сообщением.\n"
+        f"• Ник: до {nick_max} символов, одним словом — без пробелов и без «@». Настоящее имя писать не нужно.\n\n"
         "<b>Правила дуэли:</b>\n"
         f"• У каждого бойца по <b>{default_hp} {plural(default_hp, 'жизни', 'жизни', 'жизней')}</b>.\n"
         "• Игроки ходят по очереди: один атакует (сверху или снизу), второй защищается.\n"
@@ -341,7 +373,7 @@ def render_help(default_hp: int, top_limit: int, duel_timeout_sec: float) -> str
         f"• В турнире у всех на старте {START_RATING} очков. Победа над сильным даёт много очков, "
         "над слабым — мало; поражение слабому отнимает много.\n\n"
         "<b>Команды чата:</b>\n"
-        "/duel @ник — вызвать на бой\n"
+        "/duel ТвойНик — вызвать на бой (ответом на сообщение соперника)\n"
         "/cancel — отменить свой текущий бой (если соперник пропал)\n"
         f"/top — топ-{top_limit} дуэлянтов чата\n"
         "/ttop — таблица текущего турнира\n"

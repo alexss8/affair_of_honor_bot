@@ -15,10 +15,10 @@ from helpers import TOKEN
 import bot.__main__ as bot_main
 from bot.config import Config
 from bot.domain.engine import DuelEngine
-from bot.domain.models import ChoiceResult, DuelInvite, DuelPhase, MoveKind, OutcomeKind, Player, PlayerStats, Zone
+from bot.domain.models import ChoiceResult, DuelInvite, DuelPhase, MoveKind, OutcomeKind, PlayerStats, Zone
+from bot.domain.nick import normalize_nick
 from bot.domain.phrases import KNOCKOUT_PHRASES
 from bot.services.duel_service import DuelService
-from bot.storage.queued_repo import QueuedRepository
 from bot.storage.sqlite_repo import SQLiteRepository
 from bot.telegram.callbacks import InviteAction, InviteCb, MoveCb, RollCb
 from bot.telegram.handlers import router
@@ -59,23 +59,38 @@ def play_round(engine, session, attack: Zone, defend: Zone):
 # ---------- Репозиторий ----------
 
 
-def test_user_cache_and_lookup(repo):
-    repo.save_user(chat_id=-1001, user_id=42, username="Legolas_Greenleaf", first_name="Леголас")
+def test_stats_are_kept_per_nickname(repo):
+    """Рейтинг считается по нику: бой того же ника увеличивает его же строку, а не заводит новую."""
+    repo.record_duel(-1001, "Леголас", "Гимли")
+    repo.record_duel(-1001, "Леголас", "Гимли")
+    repo.record_duel(-1001, "Гимли", "Леголас")
 
-    assert repo.get_user_by_username(-1001, "@legolas_greenleaf") == (42, "legolas_greenleaf", "Леголас")
-    assert repo.get_user_by_username(-1001, "LEGOLAS_GREENLEAF") == (42, "legolas_greenleaf", "Леголас")
-    assert repo.get_user_by_username(-1001, "@unknown") is None
+    assert [(s.nickname, s.wins, s.losses) for s in repo.get_top(-1001, 10)] == [
+        ("Леголас", 2, 1),
+        ("Гимли", 1, 2),
+    ]
+    assert repo.get_top(-1002, 10) == []  # в другом чате свой рейтинг
 
-    repo.save_user(chat_id=-1001, user_id=42, username="NewNick", first_name="Леголас")
-    assert repo.get_user_by_username(-1001, "@newnick") == (42, "newnick", "Леголас")
-    assert repo.get_user_by_username(-1001, "@legolas_greenleaf") is None
+
+def test_database_keeps_no_personal_data(repo):
+    """В схеме нет таблиц с Telegram ID, @username и именами: остаются только ники и chat_id."""
+    tables = {
+        row[0]
+        for row in repo._conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+        if not row[0].startswith("sqlite_")
+    }
+    assert tables == {"stats", "tournaments", "tournament_ratings"}
+    columns = {row[1] for row in repo._conn.execute("PRAGMA table_info(stats)")}
+    assert columns == {"chat_id", "nickname", "wins", "losses"}
+    tournament_columns = {row[1] for row in repo._conn.execute("PRAGMA table_info(tournament_ratings)")}
+    assert tournament_columns == {"tournament_id", "nickname", "rating", "wins", "losses", "rating_seq"}
 
 
 def test_close_checkpoints_wal_into_main_file(tmp_path):
     db_path = tmp_path / "close.db"
     repository = SQLiteRepository(str(db_path))
     repository.init()
-    repository.record_duel(1, Player(10, "Alice", 5), Player(20, "Bob", 0))
+    repository.record_duel(1, "Alice", "Bob")
     assert Path(f"{db_path}-wal").exists()
 
     repository.close()
@@ -83,18 +98,14 @@ def test_close_checkpoints_wal_into_main_file(tmp_path):
 
     assert not Path(f"{db_path}-wal").exists()
     with closing(sqlite3.connect(db_path)) as conn:
-        assert conn.execute("SELECT nickname, wins FROM stats WHERE user_id = 10").fetchone() == ("Alice", 1)
+        assert conn.execute("SELECT nickname, wins FROM stats").fetchone() == ("Alice", 1)
 
 
-async def test_main_closes_database_after_flushing_queue(tmp_path):
-    """Штатная остановка: сначала дописывается фоновая очередь, затем закрывается соединение с базой."""
+async def test_main_closes_database_on_shutdown(tmp_path):
+    """Штатная остановка: соединение с базой закрывается (WAL переносится в основной файл)."""
     config = Config(bot_token=TOKEN, db_path=str(tmp_path / "main.db"), log_file=str(tmp_path / "main.log"))
     calls = []
-    real_stop, real_close = QueuedRepository.stop_worker, SQLiteRepository.close
-
-    async def spy_stop(self):
-        await real_stop(self)
-        calls.append("stop_worker")
+    real_close = SQLiteRepository.close
 
     def spy_close(self):
         calls.append("close")
@@ -105,7 +116,6 @@ async def test_main_closes_database_after_flushing_queue(tmp_path):
         patch.object(Bot, "set_my_commands", AsyncMock()),
         patch.object(Bot, "delete_webhook", AsyncMock()),
         patch.object(Dispatcher, "start_polling", AsyncMock()),
-        patch.object(QueuedRepository, "stop_worker", spy_stop),
         patch.object(SQLiteRepository, "close", spy_close),
     ):
         try:
@@ -113,7 +123,7 @@ async def test_main_closes_database_after_flushing_queue(tmp_path):
         finally:
             router._parent_router = None
 
-    assert calls == ["stop_worker", "close"]
+    assert calls == ["close"]
     assert not Path(f"{config.db_path}-wal").exists()
 
 
@@ -137,86 +147,12 @@ async def test_main_survives_network_error_setting_group_menu(tmp_path):
     polling.assert_awaited_once()
 
 
-def test_suspended_state_roundtrip_freezes_time(repo, engine):
-    """Снимок боёв и вызовов переживает рестарт; оставшееся время отсчитывается от момента загрузки."""
-    session = engine.start_duel(1, 100, 10, "Alice", 20, "Bob")
-    session.p1.hp, session.p2.choice = 3, Zone.BOT
-    session.attacker_id, session.last_log = 20, "Удар!"
-    session.deadline = 1000.0 + 120
-    no_timer = engine.start_duel(1, 101, 30, "Carol", 40, "Dave")
-    invite = engine.create_invite(2, 200, 50, "Eve", 60, "Frank", now=1000.0)  # ttl 60
-
-    repo.save_suspended([session, no_timer], [invite], now=1000.0)
-    sessions, invites = repo.pop_suspended(now=5000.0)
-
-    restored = {s.message_id: s for s in sessions}
-    s = restored[100]
-    assert (s.chat_id, s.p1.id, s.p1.name, s.p1.hp, s.p1.choice) == (1, 10, "Alice", 3, None)
-    assert (s.p2.id, s.p2.name, s.p2.hp, s.p2.choice) == (20, "Bob", 5, Zone.BOT)
-    assert (s.attacker_id, s.max_hp, s.last_log, s.deadline) == (20, 5, "Удар!", 5120.0)
-    assert restored[101].deadline is None
-    assert len(invites) == 1
-    inv = invites[0]
-    assert (inv.chat_id, inv.message_id, inv.challenger_id, inv.challenger_name) == (2, 200, 50, "Eve")
-    assert (inv.target_id, inv.target_name, inv.expires_at) == (60, "Frank", 5060.0)
-    assert repo.pop_suspended(now=5000.0) == ([], [])
-
-
-def test_suspended_snapshot_survives_new_column_from_future_migration(repo, engine):
-    """Будущая миграция может добавить колонку в таблицы снимка: запись и чтение идут по именам колонок."""
-    for table in ("suspended_duels", "suspended_invites"):
-        repo._conn.execute(f"ALTER TABLE {table} ADD COLUMN extra TEXT")
-    session = engine.start_duel(1, 100, 10, "Alice", 20, "Bob")
-    session.p2.choice, session.last_log, session.deadline = Zone.TOP, "Удар!", 130.0
-    invite = engine.create_invite(2, 200, 50, "Eve", 60, "Frank", now=100.0)
-
-    repo.save_suspended([session], [invite], now=100.0)
-    sessions, invites = repo.pop_suspended(now=1000.0)
-
-    s = sessions[0]
-    assert (s.chat_id, s.message_id, s.p1.name, s.p2.choice, s.last_log, s.deadline) == (
-        1,
-        100,
-        "Alice",
-        Zone.TOP,
-        "Удар!",
-        1030.0,
-    )
-    inv = invites[0]
-    assert (inv.message_id, inv.challenger_name, inv.target_name, inv.expires_at) == (200, "Eve", "Frank", 1060.0)
-
-
-def test_restore_keeps_one_duel_per_chat(engine, repo):
-    """В чате остаётся один бой: лишние из снимка завершаются без рейтинга (9.4, вариант «оставить один»)."""
-    both_chose = engine.start_duel(1, 100, 10, "Alice", 20, "Bob")  # снимок старой версии, остановленной на броске
-    both_chose.p1.choice = both_chose.p2.choice = Zone.TOP
-    second_in_chat = engine.start_duel(1, 101, 30, "Carol", 40, "Dave")
-    engine.start_duel(2, 200, 50, "Eve", 60, "Frank")
-    invite = engine.create_invite(1, 300, 70, "Mallory", 80, "Trent")
-    repo.save_suspended(*engine.interrupt_all(), now=0.0)
-    sessions, invites = repo.pop_suspended(now=0.0)
-
-    restored, dropped = engine.restore(sessions, invites)
-
-    replayed = engine.get_session(1, 100)
-    assert replayed.phase is DuelPhase.CHOOSING
-    assert replayed.p1.choice is None and replayed.p2.choice is None  # раунд переигрывается
-    assert (replayed.p1.hp, replayed.p2.hp) == (5, 5)
-    assert restored[0] is replayed and restored[1] is engine.get_session(2, 200)
-    # Второй бой того же чата отброшен и завершён без рейтинга
-    assert engine.get_session(1, 101) is None
-    assert dropped == [second_in_chat]
-    assert dropped[0].phase is DuelPhase.FINISHED
-    assert engine.get_session(2, 200).phase is DuelPhase.CHOOSING  # бой в другом чате сохраняется
-    assert engine.is_user_busy(1, 40) is False  # игрок отброшенного боя свободен
-    assert engine.get_invite(1, 300).challenger_id == invite.challenger_id
-
-
 # ---------- Приглашения ----------
 
 
 def test_accept_invite_starts_duel_once(engine):
-    invite = engine.create_invite(1, 100, 10, "Alice", 20, "Bob", now=0)
+    invite = engine.create_invite(1, 100, 10, "Alice", 20, now=0)
+    engine.take_nick(invite, "Bob")
 
     session = engine.accept_invite(invite)
     assert session is not None
@@ -225,9 +161,18 @@ def test_accept_invite_starts_duel_once(engine):
     assert engine.accept_invite(invite) is None  # повторное принятие
 
 
+def test_accept_invite_waits_for_target_nick(engine):
+    """Соперник ещё не назвал ник: вызов не превращается в бой (9.10)."""
+    invite = engine.create_invite(1, 100, 10, "Alice", 20)
+
+    assert engine.accept_invite(invite) is None
+    assert engine.get_invite(1, 100) is invite
+
+
 def test_accept_invite_refused_when_player_busy(engine):
     engine.start_duel(1, 900, 10, "Alice", 30, "Troll")
-    invite = engine.create_invite(1, 100, 10, "Alice", 20, "Bob")
+    invite = engine.create_invite(1, 100, 10, "Alice", 20)
+    engine.take_nick(invite, "Bob")
 
     assert engine.accept_invite(invite) is None
     assert engine.get_invite(1, 100) is invite  # решение о закрытии остаётся за обработчиком
@@ -236,7 +181,8 @@ def test_accept_invite_refused_when_player_busy(engine):
 def test_accept_invite_refused_when_chat_has_battle(engine):
     """В чате уже идёт бой: приглашение не принимается, вызов остаётся открытым (9.4)."""
     engine.start_duel(1, 900, 30, "Troll", 40, "Eve")
-    invite = engine.create_invite(1, 100, 10, "Alice", 20, "Bob")
+    invite = engine.create_invite(1, 100, 10, "Alice", 20)
+    engine.take_nick(invite, "Bob")
 
     assert engine.accept_invite(invite) is None
     assert engine.get_invite(1, 100) is invite
@@ -271,14 +217,14 @@ def test_chat_is_freed_after_battle_ends(engine, finish):
 
 
 def test_invite_expiry(engine):
-    old = engine.create_invite(1, 100, 10, "Alice", 20, "Bob", now=0)
+    old = engine.create_invite(1, 100, 10, "Alice", 20, now=0)
     assert not old.is_expired(59)
     assert old.is_expired(60)
 
 
 def test_second_open_invite_from_same_challenger_is_refused(engine):
     assert engine.reserve_invite(1, 10, now=0) is True
-    engine.create_invite(1, 100, 10, "Alice", 20, "Bob", now=0)
+    engine.create_invite(1, 100, 10, "Alice", 20, now=0)
 
     assert engine.reserve_invite(1, 10, now=1) is False
 
@@ -289,7 +235,7 @@ def test_reserved_invite_counts_as_open_until_card_is_sent(engine):
 
 
 def test_new_invite_allowed_elsewhere_and_after_first_is_closed(engine):
-    invite = engine.create_invite(1, 100, 10, "Alice", 20, "Bob", now=0)
+    invite = engine.create_invite(1, 100, 10, "Alice", 20, now=0)
 
     assert engine.reserve_invite(2, 10, now=1) is True  # другой чат
     assert engine.reserve_invite(1, 30, now=1) is True  # другой инициатор тому же сопернику
@@ -307,7 +253,7 @@ def test_released_reservation_allows_next_invite(engine):
 
 
 def test_close_invite_reports_whether_it_was_open(engine):
-    invite = engine.create_invite(1, 100, 10, "Alice", 20, "Bob")
+    invite = engine.create_invite(1, 100, 10, "Alice", 20)
     assert engine.close_invite(invite) is True
     assert engine.close_invite(invite) is False
 
@@ -441,7 +387,7 @@ def test_knockout_and_service_records_result(engine, service, repo, session):
     assert engine.is_user_busy(1, 10) is False
 
     finished = service.finish(outcome)
-    assert finished.duel_id == 1
+    assert finished.duel_no == 1
     assert [(s.nickname, s.wins, s.losses) for s in repo.get_top(1, 10)] == [("Alice", 1, 0), ("Bob", 0, 1)]
 
 
@@ -493,7 +439,7 @@ async def test_interrupt_all_clears_sessions_and_invites(engine):
     session = engine.start_duel(1, 100, 10, "Alice", 20, "Bob")
     timer = asyncio.create_task(asyncio.sleep(60))
     session.timeout_task = timer
-    invite = engine.create_invite(1, 200, 30, "Carol", 40, "Dave")
+    invite = engine.create_invite(1, 200, 30, "Carol", 40)
 
     sessions, invites = engine.interrupt_all()
     await asyncio.sleep(0)
@@ -508,7 +454,7 @@ async def test_interrupt_all_clears_sessions_and_invites(engine):
 def test_service_does_not_record_draw(engine, service, repo):
     draw = engine.resolve_timeout(engine.start_duel(1, 100, 10, "Alice", 20, "Bob"))
     finished = service.finish(draw)
-    assert finished.duel_id is None
+    assert finished.duel_no is None
     assert repo.get_top(1) == []
 
 
@@ -632,7 +578,7 @@ def _assert_shown_literally(text: str) -> None:
 
 
 def test_cards_escape_raw_names(engine, service, repo):
-    invite = DuelInvite(1, 50, 10, EVIL, 20, "Bob", expires_at=100.0)
+    invite = DuelInvite(1, 50, 10, EVIL, 20, expires_at=100.0)
     for text in (
         texts.render_invite(EVIL, "Bob"),
         texts.render_invite_paused(invite),
@@ -712,32 +658,20 @@ def test_short_name(name, expected):
     assert len(texts.short_name(name)) <= texts.NAME_MAX
 
 
-@pytest.mark.parametrize(
-    ("first_name", "custom_title", "expected"),
-    [
-        ("Alice", "Сэр Ланселот", "Сэр Ланселот"),  # tag wins over first_name
-        ("Alice", None, "Alice"),  # no tag → first_name
-        ("Alice", "", "Alice"),  # empty tag counts as absent
-        (None, None, texts.FALLBACK_NICK),  # no name at all → «Дуэлянт»
-        (None, "Сэр Ланселот", "Сэр Ланселот"),
-        ("", None, texts.FALLBACK_NICK),
-    ],
-)
-def test_display_name_chain(first_name, custom_title, expected):
-    assert texts.display_name(first_name, custom_title) == expected
+def test_invite_card_never_shows_a_telegram_name():
+    """В карточке вызова нет ни @username, ни настоящего имени: только ник и слово «соперник»."""
+    card = texts.render_invite("Леголас", texts.INVITE_TARGET)
+
+    assert texts.INVITE_TARGET == "соперник"
+    assert "Леголас" in card and "соперник" in card
+    assert "@" not in card
 
 
-@pytest.mark.parametrize(
-    ("username", "first_name", "expected"),
-    [
-        ("alice", "Alice", "@alice"),  # @username wins in the invite
-        (None, "Alice", "Alice"),  # no username → first_name
-        (None, None, texts.FALLBACK_NICK),
-        ("alice", None, "@alice"),
-    ],
-)
-def test_mention_name_chain(username, first_name, expected):
-    assert texts.mention_name(username, first_name) == expected
+def test_ask_nick_does_not_address_the_player_by_telegram_name():
+    text = texts.render_ask_nick()
+
+    assert "назови свой ник" in text
+    assert "@" not in text
 
 
 def test_battle_card_hearts_first_and_names_truncated(engine):
@@ -756,7 +690,7 @@ def test_battle_card_hearts_first_and_names_truncated(engine):
 
 
 def test_cards_and_top_truncate_long_names(engine, service):
-    invite = DuelInvite(1, 50, 10, LONG_NAME, 20, "Bob", expires_at=100.0)
+    invite = DuelInvite(1, 50, 10, LONG_NAME, 20, expires_at=100.0)
     session = engine.start_duel(1, 1, 10, "Alice", 20, LONG_NAME)
     surrender = engine.start_duel(1, 2, 10, "Alice", 20, LONG_NAME)
     timeout = engine.start_duel(1, 3, 10, LONG_NAME, 20, "Bob")
@@ -827,3 +761,49 @@ def test_help_uses_configured_timeout_and_hp():
     text = texts.render_help(default_hp=5, top_limit=10, duel_timeout_sec=300)
     assert "по <b>5 жизней</b>" in text
     assert "отводится <b>5 минут</b>" in text
+
+
+def test_help_and_prompts_say_the_nick_is_one_word():
+    """Ник нельзя набрать с пробелом, и подсказки не должны показывать пример из двух слов."""
+    assert "без пробелов" in texts.render_help(default_hp=5, top_limit=10, duel_timeout_sec=300)
+    assert "без пробелов" in texts.render_duel_usage()
+    assert "без пробелов" in texts.render_nick_rejected(nick_max=24)
+    for text in (texts.render_help(default_hp=5, top_limit=10, duel_timeout_sec=300), texts.render_duel_usage()):
+        assert "Мой Ник" not in text
+
+
+# ---------- Ник ----------
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "Лейтенант Харин",
+        "Лейтенант\tХарин",
+        "Лейтенант\u00a0Харин",
+        "Лейтенант\u200bХарин",
+        " Лейтенант",
+        "Лейтенант ",
+    ],
+)
+def test_nick_with_whitespace_is_rejected(raw):
+    """Пробел и любой пробельный символ запрещены: ник — одно слово."""
+    assert normalize_nick(raw) is None
+
+
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        ("ЛейтенантХарин", "ЛейтенантХарин"),
+        ("Леголас", "Леголас"),
+        ("a-b_c", "a-b_c"),
+    ],
+)
+def test_nick_without_whitespace_is_kept_as_typed(raw, expected):
+    """Без пробелов ник не переписывается: регистр и дефисы остаются как ввёл игрок."""
+    assert normalize_nick(raw) == expected
+
+
+@pytest.mark.parametrize("raw", ["", None, "@anna", "/duel", "Я" * 25, "a\u202eb"])
+def test_nick_rejects_at_slash_command_and_too_long(raw):
+    assert normalize_nick(raw) is None

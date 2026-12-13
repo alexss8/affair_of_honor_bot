@@ -1,96 +1,83 @@
+"""Вызов на дуэль и ответ на него.
+
+Соперник определяется ответом (Reply) на его сообщение: бот не ищет людей по @username и не
+хранит участников. Ник каждый игрок придумывает сам: вызывающий передаёт его в команде, соперник
+пишет сообщением после «Принять». Ники и Telegram ID живут только в памяти процесса.
+"""
+
 import time
 
 from aiogram import Bot, F, Router
-from aiogram.filters import Command
+from aiogram.filters import Command, CommandObject
 from aiogram.types import CallbackQuery, Message, User
 
 from bot.config import Config
 from bot.domain.engine import DuelEngine
 from bot.domain.models import DuelInvite
+from bot.domain.nick import NICK_MAX_LEN, normalize_nick, same_nick
 from bot.services.duel_service import DuelService
 from bot.storage.base import BaseRepository
 from bot.telegram.callbacks import InviteAction, InviteCb
+from bot.telegram.duel_cards import card_message
 from bot.telegram.duel_timer import open_battle
 from bot.telegram.invite_timer import start_invite_timer
 from bot.telegram.safe_api import safe_answer, safe_answer_callback, safe_edit_text, safe_reply
 from bot.telegram.ui import keyboards, texts
-from bot.telegram.user_names import resolve_display_name
 
 router = Router(name="invite")
+router.message.filter(F.chat.type.in_({"group", "supergroup"}))
 
 
-async def _resolve_target(message: Message, bot: Bot, repo: BaseRepository) -> tuple[int, str, str, bool] | None:
-    """Определяет соперника по Reply, text_mention или @username.
+def _invite_target(message: Message) -> User | None:
+    """Соперник — автор сообщения, на которое ответили командой /duel.
 
-    Возвращает (id, отображаемое имя, имя для вызова, is_bot): в карточке вызова — упоминание,
-    в бой/топ попадёт отображаемое имя (без «@»).
+    Ответ на служебное сообщение темы форума (forum_topic_created) соперником не считается.
     """
-    if message.reply_to_message and message.reply_to_message.from_user:
-        if not message.reply_to_message.forum_topic_created:
-            target = message.reply_to_message.from_user
-            display_name = await resolve_display_name(bot, repo, message.chat.id, target)
-            return (
-                target.id,
-                display_name,
-                texts.mention_name(target.username, target.first_name),
-                target.is_bot,
-            )
-    if message.entities:
-        for ent in message.entities:
-            if ent.type == "text_mention" and ent.user:
-                display_name = await resolve_display_name(bot, repo, message.chat.id, ent.user)
-                return (
-                    ent.user.id,
-                    display_name,
-                    texts.mention_name(ent.user.username, ent.user.first_name),
-                    ent.user.is_bot,
-                )
-            if ent.type == "mention" and message.text:
-                mention_text = message.text[ent.offset : ent.offset + ent.length]
-                found = repo.get_user_by_username(message.chat.id, mention_text)
-                if found:
-                    user_id, username, first_name = found
-                    # Временный User нужен только для resolve_display_name
-                    temp_user = User(id=user_id, first_name=first_name, is_bot=False)
-                    display_name = await resolve_display_name(bot, repo, message.chat.id, temp_user)
-                    return user_id, display_name, texts.mention_name(username, first_name), False
-    return None
+    reply = message.reply_to_message
+    if reply is None or reply.from_user is None or reply.forum_topic_created:
+        return None
+    return reply.from_user
 
 
 @router.message(Command("duel"))
-async def cmd_duel(message: Message, engine: DuelEngine, repo: BaseRepository, bot: Bot):
+async def cmd_duel(
+    message: Message,
+    command: CommandObject,
+    engine: DuelEngine,
+    repo: BaseRepository,
+    bot: Bot,
+    service: DuelService,
+    config: Config,
+):
     busy = engine.get_chat_session(message.chat.id)
     if busy is not None:
         return await safe_reply(message, texts.render_chat_busy(busy))
-    target_data = await _resolve_target(message, bot, repo)
-    if not target_data:
-        return await safe_reply(
-            message,
-            "Укажи соперника! Напиши <code>/duel @ник</code> (выбрав из списка) "
-            "или ответь (Reply) командой /duel на его сообщение.\n"
-            "<i>(Если вызов по нику не сработал — соперник должен написать хотя бы одно сообщение в группе, "
-            "чтобы я его запомнил).</i>",
-        )
-    p1 = message.from_user
-    p1_display = await resolve_display_name(bot, repo, message.chat.id, p1)
-    p1_mention = texts.mention_name(p1.username, p1.first_name)
-    p2_id, p2_display, p2_mention, p2_is_bot = target_data
-    cid = message.chat.id
-    if p1.id == p2_id or p2_is_bot:
+    target = _invite_target(message)
+    if target is None:
+        return await safe_reply(message, texts.render_duel_usage())
+    challenger = message.from_user
+    if challenger.id == target.id or target.is_bot:
         return await safe_reply(message, "Нельзя вызвать самого себя или бота.")
-    if not engine.reserve_invite(cid, p1.id):
+    nick = normalize_nick(command.args) or engine.nick_for(message.chat.id, challenger.id)
+    if nick is None:
+        return await safe_reply(message, texts.render_nick_needed(NICK_MAX_LEN))
+    if engine.nick_for(message.chat.id, target.id) == nick:
+        return await safe_reply(message, texts.NICK_TAKEN_BY_OPPONENT)
+
+    chat_id = message.chat.id
+    if not engine.reserve_invite(chat_id, challenger.id):
         return await safe_reply(message, "У тебя уже есть открытый вызов — дождись ответа или отзови его.")
     sent = None
     try:
-        # В карточке вызова — упоминания (@username), в бой и топ попадёт отображаемое имя без «@».
         sent = await safe_answer(
-            message, texts.render_invite(p1_mention, p2_mention), reply_markup=keyboards.invite_keyboard()
+            message, texts.render_invite(nick, texts.INVITE_TARGET), reply_markup=keyboards.invite_keyboard()
         )
     finally:
         if sent is None:  # карточку отправить не удалось — бронь не должна блокировать следующий /duel
-            engine.release_invite_reservation(cid, p1.id)
+            engine.release_invite_reservation(chat_id, challenger.id)
     if sent is not None:
-        invite = engine.create_invite(cid, sent.message_id, p1.id, p1_display, p2_id, p2_display)
+        engine.remember_nick(chat_id, challenger.id, nick)
+        invite = engine.create_invite(chat_id, sent.message_id, challenger.id, nick, target.id)
         start_invite_timer(invite, sent, engine)
 
 
@@ -125,17 +112,64 @@ async def handle_accept(cb: CallbackQuery, engine: DuelEngine, service: DuelServ
         return
     if cb.from_user.id != invite.target_id:
         return await safe_answer_callback(cb, "Этот вызов адресован не тебе!", show_alert=True)
+    if invite.awaiting_nick:
+        return await safe_answer_callback(cb, texts.NICK_ALREADY_ACCEPTED, show_alert=True)
     # В чате идёт бой — вызов остаётся открытым: примут, когда бой закончится (если не истечёт срок).
     busy = engine.get_chat_session(invite.chat_id)
     if busy is not None:
         return await safe_answer_callback(cb, texts.render_chat_busy_alert(busy), show_alert=True)
-    # accept_invite синхронный: чат свободен и приглашение живо, поэтому бой начинается сразу,
-    # а второй клик «Принять» найдёт приглашение уже закрытым.
-    session = engine.accept_invite(invite)
-    if session is None:  # между проверками нет await — сюда не попасть; страховка на будущее
-        return await safe_answer_callback(cb, "Дуэль уже началась!")
+    if invite.target_name is None:
+        remembered = engine.nick_for(invite.chat_id, invite.target_id)
+        if remembered is not None and not same_nick(remembered, invite.challenger_name):
+            # Ник уже называли в этом чате — второй раз спрашивать не нужно.
+            engine.take_nick(invite, remembered)
+        else:
+            # Ника нет (или он совпадает с ником вызывающего): ждём сообщение с ником.
+            invite.awaiting_nick = True
+            await safe_answer_callback(cb)
+            await safe_edit_text(cb.message, texts.render_invite_waiting_nick(invite), reply_markup=None)
+            await safe_reply(cb.message, texts.render_ask_nick())
+            return
     await safe_answer_callback(cb)
+    session = engine.accept_invite(invite)
+    if session is None:
+        return await safe_reply(cb.message, texts.NO_OPEN_INVITE)
     await open_battle(cb.message, session, engine, service, config.duel_timeout_sec)
+
+
+@router.message(F.text, ~F.text.startswith("/"))
+async def handle_nick_message(message: Message, engine: DuelEngine, service: DuelService, bot: Bot, config: Config):
+    """Сообщение с ником от соперника, принявшего вызов: начинает бой в карточке вызова."""
+    chat_id = message.chat.id
+    invite = next(
+        (
+            item
+            for item in engine.invites.values()
+            if item.chat_id == chat_id and item.awaiting_nick and item.target_id == message.from_user.id
+        ),
+        None,
+    )
+    if invite is None:
+        return
+    if invite.is_expired(time.time()):
+        engine.close_invite(invite)
+        await safe_edit_text(card_message(bot, chat_id, invite.message_id), texts.INVITE_EXPIRED)
+        return await safe_reply(message, texts.NO_OPEN_INVITE)
+    nick = normalize_nick(message.text)
+    if nick is None:
+        return await safe_reply(message, texts.render_nick_rejected(NICK_MAX_LEN))
+    if same_nick(nick, invite.challenger_name):
+        return await safe_reply(message, texts.NICK_IS_OPPONENT)
+    busy = engine.get_chat_session(chat_id)
+    if busy is not None:
+        return await safe_reply(message, texts.render_chat_busy(busy))
+
+    engine.take_nick(invite, nick)
+    engine.remember_nick(chat_id, invite.target_id, nick)
+    session = engine.accept_invite(invite)
+    if session is None:  # страховка: вызов мог закрыться, пока игрок печатал ник
+        return await safe_reply(message, texts.NO_OPEN_INVITE)
+    await open_battle(card_message(bot, chat_id, invite.message_id), session, engine, service, config.duel_timeout_sec)
 
 
 async def _get_live_invite(cb: CallbackQuery, engine: DuelEngine) -> DuelInvite | None:
@@ -145,7 +179,7 @@ async def _get_live_invite(cb: CallbackQuery, engine: DuelEngine) -> DuelInvite 
         if engine.get_session(cb.message.chat.id, cb.message.message_id):
             await safe_answer_callback(cb, "Дуэль уже началась!")
         else:
-            await safe_answer_callback(cb, "Этот вызов больше не действителен. Брось новый: /duel", show_alert=True)
+            await safe_answer_callback(cb, texts.NO_OPEN_INVITE, show_alert=True)
         return None
     if invite.is_expired(time.time()):
         engine.close_invite(invite)

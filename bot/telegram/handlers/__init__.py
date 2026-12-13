@@ -4,13 +4,11 @@ from aiogram import Dispatcher, Router
 
 from bot.config import Config
 from bot.telegram.handlers import admin, battle, common, debug, errors, fallback, invite, lifecycle, tournament
-from bot.telegram.middlewares import cache_user_middleware, log_context_middleware
+from bot.telegram.middlewares import log_context_middleware
 
 router = Router(name="root")
 for observer in (router.message, router.callback_query, router.my_chat_member):
     observer.outer_middleware(log_context_middleware)
-router.message.outer_middleware(cache_user_middleware)
-router.callback_query.outer_middleware(cache_user_middleware)
 # fallback — строго последним: ловит нажатия, которые не подошли ни одному роутеру выше.
 router.include_routers(
     errors.router,
