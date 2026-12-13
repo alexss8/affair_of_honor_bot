@@ -8,6 +8,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError
 from aiogram.methods import GetChatMember, SetMyCommands
 from aiogram.types import (
+    BotCommandScopeAllChatAdministrators,
     BotCommandScopeAllGroupChats,
     BotCommandScopeChat,
     ChatMemberAdministrator,
@@ -236,6 +237,38 @@ async def test_bot_starts_when_owner_never_wrote_to_bot(tmp_path):
     start_polling = await _start_bot(tmp_path, OWNER_ID, AsyncMock(side_effect=set_my_commands))
 
     start_polling.assert_awaited_once()
+
+
+async def test_stale_admins_menu_is_removed(tmp_path):
+    """Telegram хранит меню админов, заданное старой версией, и показывает его вместо общего: его надо снять."""
+    delete_commands = AsyncMock()
+    config = Config(
+        bot_token=TOKEN, admin_id=OWNER_ID, db_path=str(tmp_path / "main.db"), log_file=str(tmp_path / "main.log")
+    )
+    with (
+        patch.object(bot_main, "setup_logger", return_value=logging.getLogger("top_reset")),
+        patch.object(Bot, "set_my_commands", AsyncMock()),
+        patch.object(Bot, "delete_my_commands", delete_commands),
+        patch.object(Bot, "delete_webhook", AsyncMock()),
+        patch.object(Dispatcher, "start_polling", AsyncMock()),
+    ):
+        try:
+            await bot_main.main(config)
+        finally:
+            router._parent_router = None
+
+    delete_commands.assert_awaited_once()
+    assert isinstance(delete_commands.await_args.kwargs["scope"], BotCommandScopeAllChatAdministrators)
+
+
+async def test_group_menu_prompt_has_no_username_example(tmp_path):
+    """Подсказка /duel не обещает вызов по @username и не показывает ник из двух слов."""
+    set_commands = AsyncMock()
+    await _start_bot(tmp_path, OWNER_ID, set_commands)
+
+    duel = next(cmd for c in set_commands.await_args_list for cmd in c.kwargs["commands"] if cmd.command == "duel")
+    assert "@" not in duel.description
+    assert "/duel ТвойНик" in duel.description
 
 
 def test_help_has_no_service_commands():

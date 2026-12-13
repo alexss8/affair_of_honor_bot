@@ -5,7 +5,12 @@ import time
 
 from aiogram import Bot, Dispatcher
 from aiogram.exceptions import TelegramAPIError
-from aiogram.types import BotCommand, BotCommandScopeAllGroupChats, BotCommandScopeChat
+from aiogram.types import (
+    BotCommand,
+    BotCommandScopeAllChatAdministrators,
+    BotCommandScopeAllGroupChats,
+    BotCommandScopeChat,
+)
 
 from bot.config import EXIT_CONFIG_ERROR, Config, ConfigError, load_config
 from bot.domain.engine import DuelEngine
@@ -34,7 +39,7 @@ async def _set_group_menu(bot: Bot, top_limit: int, logger: logging.Logger) -> N
     Сетевой сбой при установке меню не должен останавливать бота: без меню бой работает, без polling — нет.
     """
     commands = [
-        BotCommand(command="duel", description="Вызвать на дуэль: /duel Мой Ник — в ответ на сообщение"),
+        BotCommand(command="duel", description="Вызвать на дуэль: /duel ТвойНик в ответ на сообщение"),
         BotCommand(command="cancel", description="Отменить свою зависшую дуэль"),
         BotCommand(command="top", description=f"Топ-{top_limit} дуэлянтов чата"),
         BotCommand(command="ttop", description="Таблица текущего турнира"),
@@ -44,6 +49,18 @@ async def _set_group_menu(bot: Bot, top_limit: int, logger: logging.Logger) -> N
         await bot.set_my_commands(commands=commands, scope=BotCommandScopeAllGroupChats())
     except TelegramAPIError as e:
         logger.warning("Меню команд в группах не установлено (перезапустите бота после восстановления сети): %s", e)
+
+
+async def _clear_admins_menu(bot: Bot, logger: logging.Logger) -> None:
+    """Снимает меню, которое старая версия задавала админам групп.
+
+    Telegram хранит его у себя и показывает админам вместо общего, поэтому устаревшие подсказки
+    (например, «@ник») живут до явного delete_my_commands. Ошибка не мешает запуску.
+    """
+    try:
+        await bot.delete_my_commands(scope=BotCommandScopeAllChatAdministrators())
+    except TelegramAPIError as e:
+        logger.warning("Меню админов групп не снято: %s", e)
 
 
 async def _set_owner_menu(bot: Bot, admin_id: int, logger: logging.Logger) -> None:
@@ -88,6 +105,7 @@ async def main(config: Config) -> None:
 
     try:
         await _set_group_menu(bot, config.top_limit, logger)
+        await _clear_admins_menu(bot, logger)
         if config.admin_id:
             await _set_owner_menu(bot, config.admin_id, logger)
 
