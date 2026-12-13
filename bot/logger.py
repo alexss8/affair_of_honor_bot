@@ -10,16 +10,29 @@ BACKUP_COUNT = 1  # Хранить только 1 старый файл (ито�
 LOG_FORMAT = "%(asctime)s | %(levelname)s | %(name)s | chat=%(chat_id)s | %(message)s"
 ERROR_MARKER = "| ERROR |"
 NO_CHAT = "-"
+# The chat of a private conversation is the person: its id is a Telegram user id, so it is never logged.
+PRIVATE_CHAT = "private"
 
 # Чат обрабатываемого апдейта. Задачи, созданные из обработчика (например, таймер дуэли),
 # наследуют значение — так устроены contextvars в asyncio.
-_current_chat_id: ContextVar[int | None] = ContextVar("current_chat_id", default=None)
+_current_chat_id: ContextVar[int | str | None] = ContextVar("current_chat_id", default=None)
+
+
+def chat_for_log(chat_id: int | str | None) -> int | str | None:
+    """Что писать в `chat=`: id группы как есть, для личного чата — `private`.
+
+    У личного чата `chat.id` равен Telegram ID человека, поэтому он не попадает в лог.
+    Telegram отдаёт группам и каналам отрицательные id, человеку — положительный.
+    """
+    if chat_id is None or isinstance(chat_id, str):
+        return chat_id
+    return chat_id if chat_id < 0 else PRIVATE_CHAT
 
 
 @contextmanager
-def log_chat(chat_id: int | None) -> Iterator[None]:
-    """Записи лога внутри блока получают chat=<chat_id>."""
-    token = _current_chat_id.set(chat_id)
+def log_chat(chat_id: int | str | None) -> Iterator[None]:
+    """Записи лога внутри блока получают chat=<chat_id> (для личного чата — слово `private`)."""
+    token = _current_chat_id.set(chat_for_log(chat_id))
     try:
         yield
     finally:

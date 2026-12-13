@@ -6,13 +6,25 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from aiogram import Bot
-from helpers import ACCEPT, BOB, CHAT_ID, TOKEN, build_dispatcher, cancel_timers, make_callback_update, make_invite
+from aiogram.types import User
+from helpers import (
+    ACCEPT,
+    BOB,
+    CHAT_ID,
+    TOKEN,
+    build_dispatcher,
+    cancel_timers,
+    make_callback_update,
+    make_invite,
+    make_msg_update,
+)
 
 from bot.config import Config
 from bot.domain.engine import DuelEngine
 from bot.logger import is_error_line, make_formatter
 from bot.storage.sqlite_repo import SQLiteRepository
 from bot.telegram.handlers import router
+from bot.telegram.middlewares import log_context_middleware
 
 
 @pytest.fixture
@@ -72,3 +84,32 @@ async def test_context_does_not_leak_outside_update(log_env):
     logger.info("после апдейта")
 
     assert "| chat=- |" in _line_with(stream, "после апдейта")
+
+
+async def test_private_chat_is_logged_as_word_not_as_telegram_id(log_env):
+    """В личном чате chat.id равен Telegram ID игрока — в лог он попадать не должен."""
+    _, _, _, logger, stream = log_env
+    owner = User(id=424242, is_bot=False, first_name="Owner")
+    update = make_msg_update(5, owner, "/status", private=True)
+
+    async def handler(event, data):
+        logger.info("обработка личного чата")
+
+    await log_context_middleware(handler, update.message, {})
+
+    line = _line_with(stream, "обработка личного чата")
+    assert "| chat=private |" in line
+    assert str(owner.id) not in line
+
+
+async def test_private_chat_id_does_not_appear_in_any_line(log_env):
+    _, _, _, logger, stream = log_env
+    owner = User(id=424242, is_bot=False, first_name="Owner")
+    update = make_msg_update(6, owner, "/status", private=True)
+
+    async def handler(event, data):
+        logger.info("обработка личного чата")
+
+    await log_context_middleware(handler, update.message, {})
+
+    assert "424242" not in stream.getvalue()
